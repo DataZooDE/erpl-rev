@@ -374,6 +374,12 @@ extern "C" RFC_RC SAP_API ZSnapshotMergeImpl(RFC_CONNECTION_HANDLE,
                         {{"target", target}, {"staging", staging}, {"keys", keys}});
 
         SnapshotResult r = g_bridge->SnapshotMerge(target, staging, SplitCsv(keys));
+        if (!r.added_columns.empty()) {
+            std::string added;
+            for (const auto &c : r.added_columns) added += (added.empty() ? "" : ",") + c;
+            log::get().Warn("rfc", "source has new columns; added them to the target",
+                            {{"target", target}, {"columns", added}});
+        }
         SetString(funcHandle, "EV_INS",   std::to_string(r.ins));
         SetString(funcHandle, "EV_UPD",   std::to_string(r.upd));
         SetString(funcHandle, "EV_DEL",   std::to_string(r.del));

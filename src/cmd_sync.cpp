@@ -349,10 +349,20 @@ int RunViaDriver(Options &o, const std::string &verb, const std::string &params)
         return 3;   // queued, outcome not yet known
     }
 
-    std::string status, result, error;
-    if (!CommandResult(o, id, status, result, error)) {
+    CommandState st;
+    const auto read = [&](CommandState &s) {
+        return CommandResult(o, id, s.status, s.result, s.error);
+    };
+    if (!AwaitCommand(read, st, std::chrono::seconds(o.timeout_s), std::chrono::seconds(1))) {
         std::fprintf(stderr, "erpl-rev: command %lld left no result row.\n", id);
         return 1;
+    }
+    const std::string &status = st.status, &result = st.result, &error = st.error;
+    if (status == "RUNNING") {
+        std::printf("Command %lld is still being executed by another driver. Watch it with:\n"
+                    "    erpl-rev sql \"SELECT * FROM _erpl_rev_cli_cmd WHERE cmd_id = %lld\"\n",
+                    id, id);
+        return 3;   // outcome not yet known
     }
     if (status != "DONE") {
         // The row is the driver's verdict -- except when the driver never
@@ -370,6 +380,16 @@ int RunViaDriver(Options &o, const std::string &verb, const std::string &params)
 }
 
 } // namespace
+
+bool AwaitCommand(const std::function<bool(CommandState &)> &read, CommandState &out,
+                  std::chrono::milliseconds limit, std::chrono::milliseconds poll) {
+    const auto until = std::chrono::steady_clock::now() + limit;
+    for (;;) {
+        if (!read(out)) return false;
+        if (out.status != "RUNNING" || std::chrono::steady_clock::now() >= until) return true;
+        std::this_thread::sleep_for(poll);
+    }
+}
 
 // ---------------------------------------------------------------------------
 // sync ls / show — read-only, local

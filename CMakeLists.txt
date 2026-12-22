@@ -110,7 +110,9 @@ if(RFC_LINK STREQUAL "static")
     # kernel32 ntdll userenv ws2_32 dbghelp, plus /defaultlib:msvcrt -- the
     # DYNAMIC CRT, which is what the x64-windows-static-md triplet also uses,
     # so the two agree. A mismatch here shows up as duplicate CRT symbols.
-    list(APPEND SAP_LIBS ntdll userenv ws2_32 dbghelp)
+    # synchronization (WaitOnAddress) is needed since the Rust standard library of
+    # late 2026; the list the shim reported before did not have it.
+    list(APPEND SAP_LIBS ntdll userenv ws2_32 dbghelp synchronization)
   elseif(APPLE)
     # -lSystem -lc -lm, all implicit in the default macOS link line.
   else()
@@ -389,6 +391,7 @@ if(TRUE)  # tests always build; DuckDB is in-tree
     test/test_abap_codegen.cpp
     test/test_cli_common.cpp
     test/test_cmd_queue.cpp
+    test/test_concurrency.cpp
     test/test_table_render.cpp
     test/test_sap_setup.cpp
     test/test_cmd_abap.cpp

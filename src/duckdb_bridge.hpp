@@ -36,6 +36,8 @@ struct SnapshotResult {
     long long ins = 0;
     long long upd = 0;
     long long del = 0;
+    // Source columns the target did not have yet, added by this merge (lower case).
+    std::vector<std::string> added_columns;
 };
 
 // Opened streaming cursor: a handle + the column metadata (so the caller can
@@ -99,6 +101,8 @@ public:
     // a capped query does NOT scan/drain the whole result. want_total=true drains
     // the rest to report the exact total (row_count); otherwise row_count is the
     // shipped count, or max_rows+1 when truncated. max_rows=0 = no cap (drain all).
+    // A single statement that loses a write-write conflict to a concurrent
+    // connection is run again (bounded); it was not applied.
     QueryResult Query(const std::string &sql, long long max_rows = 0,
                       bool want_total = false);
 
@@ -211,6 +215,8 @@ public:
                             const std::string &images = "");
 
    private:
+    QueryResult QueryOnce(const std::string &sql, long long max_rows, bool want_total);
+
     //! The apply itself. CdcApply wraps it so that EVERY failure is recorded in
     //! one place -- see the comment there.
     CdcApplyResult CdcApplyInner(const std::string &target, const std::string &staging,

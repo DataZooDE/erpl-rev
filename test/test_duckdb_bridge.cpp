@@ -1,5 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
+#include "cycle.hpp"
 #include "duckdb_bridge.hpp"
 #include "json_util.hpp"
 #include "sxml_binary.hpp"
@@ -1092,6 +1094,167 @@ TEST_CASE("IngestBxml MERGE: delete-miss is a no-op, update-miss inserts, insert
     REQUIRE(db.Query("SELECT count(*) AS c FROM e1").rows[0] == R"({"c":3})");      // 1,2,3
     REQUIRE(db.Query("SELECT v FROM e1 WHERE id=1").rows[0] == R"({"v":"A"})");     // I replaced
     REQUIRE(db.Query("SELECT v FROM e1 WHERE id=3").rows[0] == R"({"v":"c"})");     // U inserted
+}
+
+// --- SNAPSHOT: the source grew or shrank after registration ------------------
+
+namespace {
+void RegisterSnapshot(DuckDbBridge &db, const std::string &target, bool log,
+                      const std::string &columns = "") {
+    db.Execute("INSERT INTO _erpl_rev_delta_state "
+               "(target, method, source_from, keys, log_enabled, columns) VALUES ('" +
+               target + "','SNAPSHOT','SRC','id'," + (log ? "true" : "false") + "," +
+               (columns.empty() ? "NULL" : "'" + columns + "'") + ")");
+}
+}  // namespace
+
+TEST_CASE("SnapshotMerge: a new source column is added and filled in the same run",
+          "[bridge][snapshot][schema]") {
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE ns(id INTEGER PRIMARY KEY, v VARCHAR)");
+    db.Execute("INSERT INTO ns VALUES (1,'a'),(2,'b')");
+    RegisterSnapshot(db, "ns", false);
+    db.Execute("CREATE TABLE ns__snap(id INTEGER, v VARCHAR, amount DECIMAL(13,2), "
+               "raw BLOB)");
+    db.Execute("INSERT INTO ns__snap VALUES (1,'a',1.50,'x'::BLOB),(3,'c',3.25,NULL)");
+
+    auto res = db.SnapshotMerge("ns", "ns__snap", {"id"});
+
+    CHECK(res.added_columns == std::vector<std::string>{"amount", "raw"});
+    CHECK(res.ins == 1);
+    CHECK(res.del == 1);
+    auto r = db.Query("SELECT id, v, amount, CAST(raw AS VARCHAR) AS raw FROM ns ORDER BY id");
+    REQUIRE(r.rows.size() == 2);
+    CHECK(r.rows[0] == R"({"id":1,"v":"a","amount":1.50,"raw":"x"})");
+    CHECK(r.rows[1] == R"({"id":3,"v":"c","amount":3.25,"raw":null})");
+    auto t = db.Query("SELECT data_type AS t FROM duckdb_columns() "
+                      "WHERE table_name='ns' AND column_name='amount'");
+    CHECK(t.rows[0] == R"x({"t":"DECIMAL(13,2)"})x");
+}
+
+TEST_CASE("SnapshotMerge: a column the source no longer has is refused by name",
+          "[bridge][snapshot][schema]") {
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE gone(id INTEGER PRIMARY KEY, v VARCHAR, dropped_col VARCHAR)");
+    db.Execute("INSERT INTO gone VALUES (1,'a','keep me')");
+    RegisterSnapshot(db, "gone", true);
+    // `fresh` is new at the same time: a refused merge must not half-widen.
+    db.Execute("CREATE TABLE gone__snap(id INTEGER, v VARCHAR, fresh VARCHAR)");
+    db.Execute("INSERT INTO gone__snap VALUES (2,'b','n')");
+
+    REQUIRE_THROWS_WITH(db.SnapshotMerge("gone", "gone__snap", {"id"}),
+                        Catch::Matchers::ContainsSubstring("dropped_col") &&
+                            Catch::Matchers::ContainsSubstring("gone"));
+
+    auto r = db.Query("SELECT * FROM gone");
+    REQUIRE(r.rows.size() == 1);
+    CHECK(r.rows[0] == R"({"id":1,"v":"a","dropped_col":"keep me"})");
+    CHECK(db.Query("SELECT count(*) AS c FROM duckdb_tables() "
+                   "WHERE table_name LIKE '_erpl_rev_log_%'").rows[0] == R"({"c":0})");
+}
+
+TEST_CASE("SnapshotMerge: a registered column subset is not widened",
+          "[bridge][snapshot][schema]") {
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE sub(id INTEGER PRIMARY KEY, v VARCHAR)");
+    RegisterSnapshot(db, "sub", false, "id,v");
+    db.Execute("CREATE TABLE sub__snap(id INTEGER, v VARCHAR, other VARCHAR)");
+    db.Execute("INSERT INTO sub__snap VALUES (1,'a','not wanted')");
+
+    auto res = db.SnapshotMerge("sub", "sub__snap", {"id"});
+
+    CHECK(res.added_columns.empty());
+    CHECK(db.Query("SELECT * FROM sub").rows[0] == R"({"id":1,"v":"a"})");
+}
+
+// --- SNAPSHOT: the change log ------------------------------------------------
+
+TEST_CASE("SnapshotMerge: a log-enabled target records exactly the real changes",
+          "[bridge][snapshot][log]") {
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE MY_t(id INTEGER PRIMARY KEY, v VARCHAR, n INTEGER)");
+    db.Execute("INSERT INTO MY_t VALUES (1,'a',1),(2,'b',NULL),(3,'c',3),(4,NULL,NULL)");
+    RegisterSnapshot(db, "MY_t", true);
+    const std::string log = cycle::ChangeLogName("MY_t");
+    auto load = [&] {
+        db.Execute("CREATE TABLE my_t__snap(id INTEGER, v VARCHAR, n INTEGER)");
+        // 1 unchanged, 2 NULL -> value, 3 gone, 4 unchanged (all NULL), 5 new.
+        db.Execute("INSERT INTO my_t__snap VALUES (1,'a',1),(2,'b',7),(4,NULL,NULL),(5,'e',5)");
+    };
+
+    load();
+    db.SnapshotMerge("MY_t", "my_t__snap", {"id"});
+
+    auto r = db.Query("SELECT _op, id, v, n FROM " + log + " ORDER BY id");
+    REQUIRE(r.rows.size() == 3);
+    CHECK(r.rows[0] == R"({"_op":"U","id":2,"v":"b","n":7})");
+    CHECK(r.rows[1] == R"({"_op":"D","id":3,"v":"c","n":3})");   // the old image
+    CHECK(r.rows[2] == R"({"_op":"I","id":5,"v":"e","n":5})");
+    CHECK(db.Query("SELECT count(DISTINCT _seq) AS s, count(DISTINCT _run_id) AS r, "
+                   "count(_run_id) AS nr, count(_commit_ts) AS c, count(_applied_at) AS a "
+                   "FROM " + log).rows[0] == R"({"s":3,"r":1,"nr":3,"c":0,"a":3})");
+
+    // The same snapshot again changes nothing, so it logs nothing.
+    load();
+    db.SnapshotMerge("MY_t", "my_t__snap", {"id"});
+    CHECK(db.Query("SELECT count(*) AS c FROM " + log).rows[0] == R"({"c":3})");
+
+    // A later change gets a later _seq and another _run_id.
+    db.Execute("CREATE TABLE my_t__snap(id INTEGER, v VARCHAR, n INTEGER)");
+    db.Execute("INSERT INTO my_t__snap VALUES (1,'A',1),(2,'b',7),(4,NULL,NULL),(5,'e',5)");
+    db.SnapshotMerge("MY_t", "my_t__snap", {"id"});
+    CHECK(db.Query("SELECT count(*) AS c FROM " + log + " WHERE id=1 AND _op='U' "
+                   "AND _seq > (SELECT max(_seq) FROM " + log + " WHERE id<>1) "
+                   "AND _run_id > (SELECT max(_run_id) FROM " + log + " WHERE id<>1)")
+              .rows[0] == R"({"c":1})");
+}
+
+TEST_CASE("SnapshotMerge: an enabled log is created empty when nothing changed",
+          "[bridge][snapshot][log]") {
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE quiet(id INTEGER PRIMARY KEY, v VARCHAR)");
+    db.Execute("INSERT INTO quiet VALUES (1,'a')");
+    db.Execute("CREATE TABLE quiet__snap(id INTEGER, v VARCHAR)");
+    db.Execute("INSERT INTO quiet__snap VALUES (1,'a')");
+    RegisterSnapshot(db, "quiet", true);
+
+    db.SnapshotMerge("quiet", "quiet__snap", {"id"});
+
+    CHECK(db.Query("SELECT count(*) AS c FROM " + cycle::ChangeLogName("quiet")).rows[0] ==
+          R"({"c":0})");
+}
+
+TEST_CASE("SnapshotMerge: without log_enabled no log is written", "[bridge][snapshot][log]") {
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE nolog(id INTEGER PRIMARY KEY, v VARCHAR)");
+    db.Execute("CREATE TABLE nolog__snap(id INTEGER, v VARCHAR)");
+    db.Execute("INSERT INTO nolog__snap VALUES (1,'a')");
+    RegisterSnapshot(db, "nolog", false);
+
+    db.SnapshotMerge("nolog", "nolog__snap", {"id"});
+
+    CHECK(db.Query("SELECT count(*) AS c FROM duckdb_tables() "
+                   "WHERE table_name LIKE '_erpl_rev_log_%'").rows[0] == R"({"c":0})");
+}
+
+TEST_CASE("SnapshotMerge: a new column reaches an existing change log",
+          "[bridge][snapshot][log][schema]") {
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE Grow_T(id INTEGER PRIMARY KEY, v VARCHAR)");
+    RegisterSnapshot(db, "Grow_T", true);
+    const std::string log = cycle::ChangeLogName("Grow_T");
+    db.Execute("CREATE TABLE grow_t__snap(id INTEGER, v VARCHAR)");
+    db.Execute("INSERT INTO grow_t__snap VALUES (1,'a'),(2,'b')");
+    db.SnapshotMerge("Grow_T", "grow_t__snap", {"id"});
+
+    db.Execute("CREATE TABLE grow_t__snap(id INTEGER, v VARCHAR, w INTEGER)");
+    db.Execute("INSERT INTO grow_t__snap VALUES (1,'a',10),(2,'b',NULL)");
+    db.SnapshotMerge("Grow_T", "grow_t__snap", {"id"});
+
+    auto r = db.Query("SELECT _op, id, w FROM " + log + " ORDER BY _seq");
+    REQUIRE(r.rows.size() == 3);
+    // Row 1 got a value in the new column; row 2 is NULL there as before.
+    CHECK(r.rows[2] == R"({"_op":"U","id":1,"w":10})");
 }
 
 TEST_CASE("SnapshotMerge: empty staging deletes all; fresh target inserts all",

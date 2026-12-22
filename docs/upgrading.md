@@ -4,6 +4,20 @@ What changes for a system that is **already replicating**, in the order it will 
 you. If you are installing for the first time, read [`INSTALL.md`](INSTALL.md)
 instead — none of this applies to an empty system.
 
+## SNAPSHOT schema changes, change log, and concurrent runs
+
+For anyone coming from 2026.9.26.1 or earlier:
+
+- Upgrade both the binary and the ABAP objects (`erpl-rev setup`). The ABAP change
+  is in `ZCL_ERPL_REV_DELTA`: it takes the per-target lease in one statement. With
+  the new binary and the old class, two runs of the **same** target started at the
+  same instant can both take the lease.
+- The first run of a `SNAPSHOT` target **adds the source columns it was missing**,
+  including those left out by an earlier `replicate --columns` seed.
+- A `SNAPSHOT` (or `APE_FULL`) target registered with `--log` starts writing its
+  change log at its next run. The log begins with the changes of that run; it holds
+  no baseline of the rows already in the target.
+
 ## Do this first: upgrade the ABAP side before the binary
 
 The server and the ABAP objects are one interface split across two release

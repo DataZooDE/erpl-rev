@@ -15,7 +15,12 @@ namespace erpl_rev::cmd {
 
 bool ParseOption(const std::string &key, const std::function<std::string()> &take,
                  Options &o) {
-    if (cli::ParseConnOption(key, take, o)) return true;
+    if (cli::ParseConnOption(key, take, o)) {
+        // --json is shared with setup/doctor; here it means --format json. An
+        // explicit --format wins, whichever comes first.
+        if (key == "--json" && !o.format_set) o.format = render::Format::Json;
+        return true;
+    }
 
     if (key == "--db")               { o.db_path = take(); }
     else if (key == "--quack-url")   { o.quack_url = take(); }

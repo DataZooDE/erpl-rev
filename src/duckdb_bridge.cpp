@@ -1,6 +1,7 @@
 #include "duckdb_bridge.hpp"
 #include "control_schema.hpp"
 #include "cycle.hpp"
+#include "sql_name.hpp"
 #include "transform_macros.hpp"
 
 #include <map>
@@ -9,11 +10,14 @@
 #include "json_util.hpp"
 #include "sxml_binary.hpp"
 
+#include <chrono>
 #include <cstdlib>
 #include <future>
 #include <mutex>
+#include <random>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 #include <unordered_map>
 
 #include "duckdb.hpp"
@@ -113,6 +117,20 @@ bool AllowedCdcTransition(const std::string &from, const std::string &to) {
     if (from == "ACTIVE")      return to == "ACTIVE" || to == "DISABLED";
     if (from == "DISABLED")    return to == "PROVISIONED";
     return false;
+}
+
+// Two transactions wrote the same row or catalog entry and this one lost.
+struct WriteConflict : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+[[noreturn]] void ThrowQueryError(duckdb::QueryResult &r) {
+    const std::string msg = "DuckDB query failed: " + r.GetError();
+    if (r.GetErrorObject().Type() == duckdb::ExceptionType::TRANSACTION &&
+        (msg.find("Conflict on") != std::string::npos ||
+         msg.find("write-write conflict") != std::string::npos))
+        throw WriteConflict(msg);
+    throw std::runtime_error(msg);
 }
 
 } // namespace
@@ -582,6 +600,28 @@ void DuckDbBridge::StopQuack(const std::string &listen) {
 }
 
 QueryResult DuckDbBridge::Query(const std::string &sql, long long max_rows, bool want_total) {
+    // Drivers running side by side write the same rows -- every one of them
+    // claims the oldest queued command -- and DuckDB fails all but one writer.
+    // A lone statement in its own transaction was then not applied at all, so
+    // running it again is safe. Anything longer may have applied its earlier
+    // statements and is never repeated.
+    constexpr int kAttempts = 100;
+    for (int attempt = 1;; ++attempt) {
+        try {
+            return QueryOnce(sql, max_rows, want_total);
+        } catch (const WriteConflict &) {
+            if (attempt >= kAttempts ||
+                duckdb::Connection(*db_).ExtractStatements(sql).size() != 1)
+                throw;
+        }
+        // Jittered, so the losers do not collide again in step.
+        thread_local std::minstd_rand rng(std::random_device{}());
+        const int ceiling_ms = attempt < 20 ? attempt : 20;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1 + rng() % ceiling_ms));
+    }
+}
+
+QueryResult DuckDbBridge::QueryOnce(const std::string &sql, long long max_rows, bool want_total) {
     // Stream the result: SendQuery runs any leading statements (INSTALL/LOAD/…)
     // eagerly and returns the LAST statement's result lazily, so a capped SELECT
     // stops after cap+1 rows instead of materializing + draining the whole result
@@ -590,15 +630,13 @@ QueryResult DuckDbBridge::Query(const std::string &sql, long long max_rows, bool
     // total. Non-result final statements (INSERT/DDL/…) just run.
     duckdb::Connection con(*db_);
     auto head = con.SendQuery(sql);
-    if (head->HasError())
-        throw std::runtime_error("DuckDB query failed: " + head->GetError());
+    if (head->HasError()) ThrowQueryError(*head);
     // Multi-statement: leading statements are materialized + chained via ->next;
     // the LAST is the (streamed) result we return. `head` owns the chain — when it
     // destructs on return, an early-stopped stream is cancelled.
     duckdb::QueryResult *r = head.get();
     while (r->next) r = r->next.get();
-    if (r->HasError())
-        throw std::runtime_error("DuckDB query failed: " + r->GetError());
+    if (r->HasError()) ThrowQueryError(*r);
 
     QueryResult out;
     if (r->properties.return_type != duckdb::StatementReturnType::QUERY_RESULT)
@@ -613,6 +651,10 @@ QueryResult DuckDbBridge::Query(const std::string &sql, long long max_rows, bool
     bool stop = false;
     while (!stop) {
         auto chunk = r->Fetch();
+        // A stream that fails part-way hands back no chunk, exactly like one
+        // that is finished. UPDATE ... RETURNING runs here, so this is also
+        // where its conflict shows up.
+        if (r->HasError()) ThrowQueryError(*r);
         if (!chunk || chunk->size() == 0) break;
         const idx_t nrow = chunk->size();
         for (idx_t row = 0; row < nrow; row++) {
@@ -989,13 +1031,73 @@ SnapshotResult DuckDbBridge::SnapshotMerge(const std::string &target,
                                            const std::vector<std::string> &keys) {
     duckdb::Connection con(*db_);
 
-    // Target columns (lowercased) for the DO UPDATE SET list.
-    auto desc = con.Query("SELECT * FROM " + target + " LIMIT 0");
-    if (desc->HasError())
-        throw std::runtime_error("DuckDB describe failed: " + desc->GetError());
+    // Column names (lowercased) and types of a table.
+    auto describe = [&](const std::string &table) {
+        auto d = con.Query("SELECT * FROM " + table + " LIMIT 0");
+        if (d->HasError())
+            throw std::runtime_error("DuckDB describe failed: " + d->GetError());
+        std::vector<std::pair<std::string, std::string>> out;
+        for (duckdb::idx_t c = 0; c < d->ColumnCount(); c++)
+            out.emplace_back(LowerName(d->names[c]), d->types[c].ToString());
+        return out;
+    };
+    auto target_cols = describe(target);
+    const auto stage_cols = describe(staging);
+    auto has = [](const std::vector<std::pair<std::string, std::string>> &cols,
+                  const std::string &name) {
+        for (const auto &c : cols)
+            if (c.first == name) return true;
+        return false;
+    };
+
+    // What the registration asks for: a change log, and possibly a column
+    // subset. An unregistered target has neither.
+    bool want_log = false, subset = false;
+    {
+        auto reg = con.Query("SELECT coalesce(log_enabled,false), coalesce(columns,'') "
+                             "FROM _erpl_rev_delta_state WHERE target=" + SqlLit(target));
+        if (reg->HasError())
+            throw std::runtime_error("DuckDB snapshot registration read failed: " +
+                                     reg->GetError());
+        if (reg->RowCount() > 0) {
+            want_log = reg->GetValue(0, 0).GetValue<bool>();
+            subset = !reg->GetValue(1, 0).ToString().empty();
+        }
+    }
+
+    // A column the snapshot no longer carries cannot be merged without deciding
+    // what happens to the values already replicated. Refuse before anything
+    // changes, and say which one.
+    std::string missing;
+    for (const auto &c : target_cols)
+        if (!has(stage_cols, c.first)) missing += (missing.empty() ? "" : ", ") + c.first;
+    if (!missing.empty())
+        throw std::runtime_error(
+            "snapshot: target " + target + " has column(s) the source no longer delivers: " +
+            missing + ". The target was not changed; drop the column(s), or drop the target "
+            "and let the next run load it again.");
+
+    // The source grew: widen the target by the same columns, inside the merge
+    // transaction, so their values arrive in this run. A registered column
+    // subset is a decision to not replicate the rest.
+    SnapshotResult res;
+    std::vector<std::string> widen;
+    if (!subset)
+        for (const auto &c : stage_cols)
+            if (!has(target_cols, c.first)) {
+                res.added_columns.push_back(c.first);
+                widen.push_back("ALTER TABLE " + target + " ADD COLUMN " +
+                                sqlname::QuoteIdent(c.first) + " " + c.second);
+                target_cols.push_back(c);
+            }
+
     std::vector<std::string> cols;
-    for (duckdb::idx_t c = 0; c < desc->ColumnCount(); c++)
-        cols.push_back(LowerName(desc->names[c]));
+    for (const auto &c : target_cols) cols.push_back(c.first);
+    auto is_key = [&](const std::string &name) {
+        for (const auto &k : keys)
+            if (LowerName(k) == name) return true;
+        return false;
+    };
 
     // Join predicate "a.k1 = b.k1 AND a.k2 = b.k2 …" for the anti-joins.
     auto key_join = [&](const std::string &a, const std::string &b) {
@@ -1011,7 +1113,6 @@ SnapshotResult DuckDbBridge::SnapshotMerge(const std::string &target,
     // Exact ins/upd/del counts, computed from the pre-merge sets (cheap key-only
     // anti-joins). ins = snapshot keys new to target; upd = keys in both;
     // del = target keys absent from the snapshot.
-    SnapshotResult res;
     {
         const std::string ej = key_join("t", "s");
         std::string q =
@@ -1033,16 +1134,17 @@ SnapshotResult DuckDbBridge::SnapshotMerge(const std::string &target,
     // Reconcile the full snapshot onto the target with one native MERGE INTO:
     // update matched keys, insert new keys, delete target keys absent from the
     // snapshot — then drop the staging table, atomically. (HLD §4.3.)
-    std::string setlist, collist, svals;
-    for (auto &cn : cols) {
-        if (!collist.empty()) { collist += ","; svals += ","; }
+    std::string setlist, collist, svals, tvals, changed;
+    for (const auto &[cn, type] : target_cols) {
+        if (!collist.empty()) { collist += ","; svals += ","; tvals += ","; }
         collist += cn;
         svals += "s." + cn;
-        bool is_key = false;
-        for (auto &k : keys) if (LowerName(k) == cn) { is_key = true; break; }
-        if (is_key) continue;
-        if (!setlist.empty()) setlist += ",";
+        tvals += "t." + cn;
+        if (is_key(cn)) continue;
+        if (!setlist.empty()) { setlist += ","; changed += " OR "; }
         setlist += cn + "=s." + cn;
+        // Compared as the target will store it.
+        changed += "t." + cn + " IS DISTINCT FROM CAST(s." + cn + " AS " + type + ")";
     }
     std::string m = "MERGE INTO " + target + " AS t USING " + staging + " AS s ON " +
                     key_join("t", "s");
@@ -1052,6 +1154,35 @@ SnapshotResult DuckDbBridge::SnapshotMerge(const std::string &target,
 
     Exec(con, "BEGIN");
     try {
+        for (const auto &w : widen) Exec(con, w);
+
+        // The change log, in the shape and with the meaning the watermark tier
+        // gives it, and in the same transaction as the merge. Written BEFORE the
+        // merge, which destroys what the three statements compare against. Only
+        // real changes: a snapshot re-reads every row on every run.
+        if (want_log) {
+            cycle::EnsureChangeLog(con, target, cols);
+            const std::string log = cycle::ChangeLogName(target);
+            auto rq = con.Query("SELECT nextval('_erpl_rev_run_seq')");
+            if (rq->HasError())
+                throw std::runtime_error("snapshot: cannot allocate a run id: " + rq->GetError());
+            const std::string run_id = std::to_string(rq->GetValue(0, 0).GetValue<int64_t>());
+            // _commit_ts stays NULL: a snapshot has no source clock.
+            auto append = [&](const std::string &vals, const char *op, const std::string &from) {
+                Exec(con, "INSERT INTO " + log + " (" + collist +
+                          ", _seq, _op, _run_id, _commit_ts, _applied_at) SELECT " + vals +
+                          ", nextval('" + log + "_seq'), '" + op + "', " + run_id +
+                          ", NULL, now() " + from);
+            };
+            append(tvals, "D", "FROM " + target + " t WHERE NOT EXISTS (SELECT 1 FROM " +
+                               staging + " s WHERE " + key_join("t", "s") + ")");
+            if (!changed.empty())
+                append(svals, "U", "FROM " + staging + " s JOIN " + target + " t ON " +
+                                   key_join("t", "s") + " WHERE " + changed);
+            append(svals, "I", "FROM " + staging + " s WHERE NOT EXISTS (SELECT 1 FROM " +
+                               target + " t WHERE " + key_join("t", "s") + ")");
+        }
+
         Exec(con, m);
         Exec(con, "DROP TABLE " + staging);
         Exec(con, "COMMIT");
