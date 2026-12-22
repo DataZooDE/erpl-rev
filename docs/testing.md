@@ -49,7 +49,8 @@ before treating it as a defect — and if it reproduces there, it is one.
 ### Delta methods
 
 - **Server merge engine** — Catch2 (`test/test_duckdb_bridge.cpp`, run by `make test`):
-  the `MODE=MERGE` I/U/D apply, the snapshot diff, the state table at boot, atomic
+  the `MODE=MERGE` I/U/D apply, the snapshot diff (with its schema widening and change
+  log; concurrent drivers are in `test/test_concurrency.cpp`), the state table at boot, atomic
   rollback, and the composite-key + cast-column upsert.
 - **E2E on A4H** — `ZCL_ERPL_REV_DELTATEST` (run by `make e2e`) proves, against real
   SAP transactions: WATERMARK merge + idempotent re-run, SNAPSHOT physical-delete

@@ -135,7 +135,7 @@ void EnsureChangeLog(duckdb::Connection &con, const std::string &target,
                                               " AND lower(column_name)=" + Lit(c));
             if (have == "0") {
                 const auto type = Scalar(con, "SELECT data_type FROM duckdb_columns() "
-                                              "WHERE table_name=" + Lit(Lower(target)) +
+                                              "WHERE lower(table_name)=" + Lit(Lower(target)) +
                                                   " AND lower(column_name)=" + Lit(c));
                 if (!type.empty())
                     Exec(con, "ALTER TABLE " + log + " ADD COLUMN " + c + " " + type,

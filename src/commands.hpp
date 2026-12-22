@@ -5,6 +5,7 @@
 // On a headless server none of that is reachable, which is what these close.
 #pragma once
 
+#include <chrono>
 #include <functional>
 #include <string>
 #include <utility>
@@ -74,6 +75,21 @@ bool IsSyncMethod(const std::string &method);
 // before the driver claims the queued command, the row stays PENDING and
 // says nothing, while the console output says everything. Exposed for tests.
 std::string DriverErrorFromOutput(const std::string &output);
+
+// A queued command's row, as the CLI reads it back.
+struct CommandState {
+    std::string status, result, error;
+};
+
+// Read a command's row through `read` until no driver is executing it any more,
+// or `limit` has passed. Drivers running at the same time share one queue, so
+// the command this CLI queued may well be running in another CLI's driver when
+// its own driver returns: RUNNING then means "not yet", not "failed". Returns
+// false when the row could not be read. PENDING is not waited for: after a
+// driver has drained the queue, it means nothing claimed the command. Exposed
+// for tests.
+bool AwaitCommand(const std::function<bool(CommandState &)> &read, CommandState &out,
+                  std::chrono::milliseconds limit, std::chrono::milliseconds poll);
 
 // Single-verb entry points, exposed for tests so dry-run and validation can
 // be asserted without a server: with --dry-run they must return 0 having

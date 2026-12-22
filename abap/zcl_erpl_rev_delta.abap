@@ -776,19 +776,20 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD try_lease.
-    " Check-then-set: free unless another cycle holds a fresh RUNNING lease.
+    " Test and take in ONE statement: free unless another cycle holds a fresh
+    " RUNNING lease, and RETURNING says whether this call took it. Checking first
+    " and updating second let two drivers started at the same moment both find
+    " the lease free and run one target twice over the same staging table. The
+    " server repeats a statement that loses that race, so the loser gets no row.
     DATA(ls) = zcl_erpl_rev_util=>query(
-      |SELECT count(*) AS c FROM _erpl_rev_delta_state | &&
-      |WHERE target='{ q( iv_target ) }' AND status='RUNNING' | &&
-      |AND lease_ts >= now() - INTERVAL '{ c_lease_ttl }' SECOND| ).
-    IF ls-error IS NOT INITIAL. RETURN. ENDIF.
-    DATA(held) = ls-rows.
-    CONDENSE held.
-    IF held CS '"c":1' OR held CS '"c": 1'. rv_ok = abap_false. RETURN. ENDIF.
-    zcl_erpl_rev_util=>query(
       |UPDATE _erpl_rev_delta_state SET status='RUNNING', lease_ts=now() | &&
-      |WHERE target='{ q( iv_target ) }'| ).
-    rv_ok = abap_true.
+      |WHERE target='{ q( iv_target ) }' AND NOT (coalesce(status,'') = 'RUNNING' | &&
+      |AND lease_ts IS NOT NULL AND lease_ts >= now() - INTERVAL '{ c_lease_ttl }' SECOND) | &&
+      |RETURNING target| ).
+    IF ls-error IS NOT INITIAL. RETURN. ENDIF.
+    " No row is also what a dropped registration looks like; that is let through
+    " so that run()'s fence reports it rather than calling it a held lease.
+    rv_ok = xsdbool( ls-row_count > 0 OR state( iv_target )-target IS INITIAL ).
   ENDMETHOD.
 
   METHOD release.

@@ -204,6 +204,22 @@ Seed the target with an initial full load first (`zcl_erpl_rev_util=>replicate`)
 then register; a WATERMARK/CHANGEDOC/INSERT_ONLY target is self-creating with its PK
 on the first cycle, and SNAPSHOT self-seeds the target from its staging structure.
 
+### When the source table changes shape (SNAPSHOT)
+
+A column **added** in SAP is added to the target by the next run, in the same
+transaction as the merge, so its values arrive in that run; the server logs a
+warning naming the columns. An existing change log gets the column too.
+
+This also applies to a target that was first seeded with `replicate --columns` and
+then registered as `SNAPSHOT`: a `SNAPSHOT` registration has no column subset
+(`--columns` is APE only), so the cycle reads the whole source and the target is
+widened to match.
+
+A column the target has and the source **no longer delivers** fails the run with an
+error naming it, and leaves the target as it was. Drop the column from the target,
+or drop the target and let the next run load it again. The same applies to a column
+you added to a snapshot target yourself.
+
 ### Parallel SNAPSHOT reload
 
 A SNAPSHOT cycle re-reads the whole source, so for large tables it can fan the read
@@ -241,6 +257,15 @@ for sub-minute targets (APE targets use hourly or slower cadences).
 - **`Z_ERPL_REV_DELTA`** is the orchestration report: one tick (`p_once`, the default —
   the job step) or a `p_loop` watch loop (`p_secs` interval, `p_dur` duration) for
   sub-minute micro-batch during a demo.
+
+### Several `sync run` at once
+
+Runs of **different** targets can be started at the same time. Every CLI queues a
+command and starts a driver, and the drivers share the queue: each command is
+executed once, possibly by another CLI's driver, and each CLI waits for its own
+command to finish (up to `--timeout` seconds; after that it exits 3 and says how to
+look it up). Runs of the **same** target are serialised by the lease: a run that
+finds it held is skipped.
 
 ## Running it periodically (the cron)
 
