@@ -284,3 +284,18 @@ TEST_CASE("waiting for a command is bounded, and PENDING is not waited for",
 
     CHECK_FALSE(cmd::AwaitCommand([](cmd::CommandState &) { return false; }, st, 5s, 1ms));
 }
+
+// `--json` is accepted by every command verb; it has to mean something there.
+TEST_CASE("--json acts as --format json, and an explicit --format wins", "[cli]") {
+    auto parse = [](const std::vector<std::string> &args) {
+        cmd::Options o;
+        for (size_t i = 0; i < args.size(); ++i)
+            REQUIRE(cmd::ParseOption(args[i], [&] { return args[++i]; }, o));
+        return o.format;
+    };
+    CHECK(parse({"--json"}) == render::Format::Json);
+    CHECK(parse({"--format", "csv", "--json"}) == render::Format::Csv);
+    CHECK(parse({"--json", "--format", "csv"}) == render::Format::Csv);
+    CHECK(parse({"--format", "table", "--json"}) == render::Format::Table);
+    CHECK(parse({"--quiet"}) == render::Format::Table);
+}

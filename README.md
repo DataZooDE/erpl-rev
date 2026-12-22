@@ -33,6 +33,8 @@ makes DuckDB call *into* SAP, **erpl-rev has SAP call out into DuckDB.**
   hand the result back to ABAP — cross-system queries SAP can't do alone.
 - **Query live, over the network.** With `--quack`, remote DuckDB clients
   (notebooks, BI tools) query the same in-process data directly — no export step.
+  DuckDB 2.0.x clients cannot connect to the embedded 1.5.5 quack; see
+  [`docs/server.md`](docs/server.md#the-quack-listener-and-its-token) for the Parquet route.
 - **Big results, fixed memory.** A streamed `OPEN`/`FETCH`/`CLOSE` cursor decodes
   results page-by-page, so result size isn't bounded by ABAP memory.
 
