@@ -21,6 +21,8 @@ short-circuits every event, and nothing leaves the machine:
 - **Environment:** `ERPL_REV_NO_TELEMETRY=1` (also `true`/`yes`), or
   `DATAZOO_DISABLE_TELEMETRY=1` (disables telemetry across all DataZoo tools).
 
+Nothing is sent when a CI environment is detected, unless `DATAZOO_TELEMETRY_IN_CI=1` is set.
+
 For very high-throughput servers you can down-sample the per-call event
 (lifecycle events are always sent in full):
 
