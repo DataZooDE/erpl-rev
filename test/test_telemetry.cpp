@@ -253,6 +253,9 @@ TEST_CASE("sampling decimates the hot path and stamps sample_rate", "[telemetry]
 // no SQL, target/table name, handle, or error message ever appears.
 TEST_CASE("real transport payload contains no SAP/SQL leaks", "[telemetry]") {
     ClearOptOut guard;
+    // The transport below is a recorder; opt in: the library is silent in CI otherwise.
+    EnvGuard in_ci("DATAZOO_TELEMETRY_IN_CI", "1");
+    duckdb::PostHogTelemetry::ResetDetectionCacheForTesting();
 
     auto &lib = duckdb::PostHogTelemetry::Instance();
     lib.ResetShutdownForTesting();
