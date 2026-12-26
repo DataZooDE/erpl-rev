@@ -21,6 +21,10 @@
 #   SAP_PASSWORD=... scripts/e2e.sh
 #
 #   ERPL_REV_E2E_REMOTE      ssh target the server runs on. Unset = this machine.
+#   ERPL_REV_E2E_VBOX        VirtualBox VM name for a Windows server driven via
+#                            VBoxManage guestcontrol (alternative to SSH).
+#   ERPL_REV_E2E_VBOX_USER   Windows guest username (default: $USER).
+#   ERPL_REV_E2E_VBOX_PWFILE Path to guest password file (default: ~/.vbox-guest-pw).
 #   ERPL_REV_E2E_REMOTE_BIN  path to the erpl-rev binary THERE (already installed;
 #                            this script cannot cross-compile one for it).
 #   ERPL_REV_E2E_GWHOST      gateway address as the REMOTE host reaches it. The
@@ -53,22 +57,120 @@ cd "$HERE"
 
 # --- where the server runs -------------------------------------------------
 REMOTE="${ERPL_REV_E2E_REMOTE:-}"
+VBOX="${ERPL_REV_E2E_VBOX:-}"
+VBOX_USER="${ERPL_REV_E2E_VBOX_USER:-${USER:-}}"
+VBOX_PWFILE="${ERPL_REV_E2E_VBOX_PWFILE:-$HOME/.vbox-guest-pw}"
 REMOTE_BIN="${ERPL_REV_E2E_REMOTE_BIN:-}"
 GWHOST="${ERPL_REV_E2E_GWHOST:-localhost}"
 LOCAL_BIN=./build/erpl_rev_server
-SRV=""            # local pid, or the remote pid when REMOTE is set
+SRV=""            # local pid, or the remote pid when REMOTE/VBOX is set
 
-if [ -n "$REMOTE" ]; then
+if [ -n "$REMOTE" ] && [ -n "$VBOX" ]; then
+  echo "set either ERPL_REV_E2E_REMOTE or ERPL_REV_E2E_VBOX, not both" >&2; exit 2
+fi
+IS_REMOTE=""
+[ -n "$REMOTE" ] || [ -n "$VBOX" ] && IS_REMOTE=1
+TARGET_LABEL="${REMOTE:-$VBOX}"
+
+if [ -n "$IS_REMOTE" ]; then
   [ -n "$REMOTE_BIN" ] || { echo "set ERPL_REV_E2E_REMOTE_BIN too" >&2; exit 2; }
-  [ "$GWHOST" = localhost ] && { echo "set ERPL_REV_E2E_GWHOST: 'localhost' is this box, not $REMOTE" >&2; exit 2; }
+  [ "$GWHOST" = localhost ] && { echo "set ERPL_REV_E2E_GWHOST: 'localhost' is this box, not $TARGET_LABEL" >&2; exit 2; }
+fi
+if [ -n "$VBOX" ] && [ -z "$VBOX_USER" ]; then
+  echo "set ERPL_REV_E2E_VBOX_USER" >&2; exit 2
+fi
+if [ -n "$VBOX" ] && [ ! -r "$VBOX_PWFILE" ]; then
+  echo "ERPL_REV_E2E_VBOX_PWFILE not readable: $VBOX_PWFILE" >&2; exit 2
 fi
 
-# Run a command where the server is. The command goes over ssh on STDIN rather
-# than in argv, so SAP_PASSWORD -- which the CLI stages need on the server's host
-# -- never appears in the remote machine's process list.
+ps_quote() {
+  printf "'%s'" "${1//\'/\'\'}"
+}
+
+# Run a PowerShell script inside the Windows VirtualBox guest via a per-user
+# temp .ps1 file (deleted in the same invocation) because VBoxManage guestcontrol
+# does not deliver stdin EOF to `powershell -Command -`, while still keeping
+# SAP_PASSWORD out of argv and process listings.
+vbox_ps() {
+  local script="$1"
+  local host_ps
+  host_ps="$(mktemp /tmp/erpl_e2e_ps_XXXXXX.ps1)"
+  local guest_ps="C:\\Users\\${VBOX_USER}\\AppData\\Local\\Temp\\erpl_e2e_cmd_$$_${RANDOM}.ps1"
+  cat > "$host_ps" <<EOF
+try {
+$script
+} finally {
+  Remove-Item -Force -ErrorAction SilentlyContinue $(ps_quote "$guest_ps")
+}
+EOF
+  VBoxManage guestcontrol "$VBOX" copyto --username "$VBOX_USER" --passwordfile "$VBOX_PWFILE" \
+    "$host_ps" "$guest_ps" >/dev/null || { rm -f "$host_ps"; return 1; }
+  rm -f "$host_ps"
+  VBoxManage guestcontrol "$VBOX" run \
+    --exe 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' \
+    --username "$VBOX_USER" --passwordfile "$VBOX_PWFILE" -- \
+    -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "$guest_ps" | tr -d '\r'
+  local rc="${PIPESTATUS[0]}"
+  # VirtualBox guestcontrol encodes non-zero guest exit codes as 32 + code.
+  if [ "$rc" -ge 33 ] && [ "$rc" -le 125 ]; then
+    rc=$((rc - 32))
+  fi
+  return "$rc"
+}
+
+# Run a command where the server is. The command goes over ssh/guestcontrol on
+# STDIN rather than in argv, so SAP_PASSWORD -- which the CLI stages need on the
+# server's host -- never appears in the remote machine's process list.
 on_server() {
   if [ -n "$REMOTE" ]; then
     printf '%s%s\n' "$REMOTE_ENV" "$(printf '%q ' "$@")" | ssh "$REMOTE" bash -s
+  elif [ -n "$VBOX" ]; then
+    local exe="$1"
+    shift
+    local ps_args=""
+    local arg
+    for arg in "$@"; do
+      [ -n "$ps_args" ] && ps_args+=","
+      ps_args+="$(ps_quote "$arg")"
+    done
+    # Invoke native Windows executables via ProcessStartInfo with exact
+    # CommandLineToArgvW quoting so embedded double quotes and newlines survive
+    # PowerShell 5.1 intact.
+    vbox_ps "${VBOX_ENV}
+function Quote-WinArg([string]\$a) {
+  if (\$a.Length -eq 0) { return '\"\"' }
+  if (\$a -notmatch '[\\s\"]') { return \$a }
+  \$sb = New-Object System.Text.StringBuilder '\"'
+  \$bs = 0
+  foreach (\$ch in \$a.ToCharArray()) {
+    if (\$ch -eq [char]'\\') { \$bs++ }
+    elseif (\$ch -eq [char]'\"') {
+      [void]\$sb.Append([char]'\\', \$bs * 2 + 1)
+      [void]\$sb.Append([char]'\"')
+      \$bs = 0
+    } else {
+      if (\$bs -gt 0) { [void]\$sb.Append([char]'\\', \$bs); \$bs = 0 }
+      [void]\$sb.Append(\$ch)
+    }
+  }
+  if (\$bs -gt 0) { [void]\$sb.Append([char]'\\', \$bs * 2) }
+  [void]\$sb.Append('\"')
+  return \$sb.ToString()
+}
+\$argv = [string[]]@(${ps_args})
+\$psi = New-Object System.Diagnostics.ProcessStartInfo
+\$psi.FileName = $(ps_quote "$exe")
+\$psi.Arguments = (\$argv | ForEach-Object { Quote-WinArg \$_ }) -join ' '
+\$psi.UseShellExecute = \$false
+\$psi.RedirectStandardOutput = \$true
+\$psi.RedirectStandardError = \$true
+\$p = [System.Diagnostics.Process]::Start(\$psi)
+\$outTask = \$p.StandardOutput.ReadToEndAsync()
+\$errTask = \$p.StandardError.ReadToEndAsync()
+\$p.WaitForExit()
+[Console]::Out.Write(\$outTask.Result)
+[Console]::Error.Write(\$errTask.Result)
+exit \$p.ExitCode"
   else
     "$@"
   fi
@@ -78,22 +180,25 @@ on_server() {
 REMOTE_ENV=""
 [ -n "$REMOTE" ] && REMOTE_ENV="export SAP_HOST=$GWHOST SAP_PORT=50000 \
 SAP_CLIENT=001 SAP_USER=DEVELOPER SAP_PASSWORD=$(printf '%q' "$SAP_PASSWORD"); "
+VBOX_ENV=""
+[ -n "$VBOX" ] && VBOX_ENV="\$env:SAP_HOST=$(ps_quote "$GWHOST"); \$env:SAP_PORT='50000'; \$env:SAP_CLIENT='001'; \$env:SAP_USER='DEVELOPER'; \$env:SAP_PASSWORD=$(ps_quote "$SAP_PASSWORD"); "
 # The same connection details for a LOCAL run. They used to be set only in the
 # remote case, so the CLI stages silently depended on the operator happening to
 # have a saved erpl-rev config -- and failed with an empty --user on any machine
 # that did not. The ABAP stages never noticed, because they go through erpl-adt.
-if [ -z "$REMOTE" ]; then
+if [ -z "$IS_REMOTE" ]; then
   export SAP_HOST="${SAP_HOST:-localhost}" SAP_PORT="${SAP_PORT:-50000}" \
          SAP_CLIENT="${SAP_CLIENT:-001}" SAP_USER="${SAP_USER:-DEVELOPER}"
 fi
 # The erpl-rev CLI, wherever the server is. `sql`/`sync`/`replicate` reach the
 # server through its loopback quack listener, so they must run on its host.
 cli() {
-  if [ -n "$REMOTE" ]; then on_server "$REMOTE_BIN" "$@"; else "$LOCAL_BIN" "$@"; fi
+  if [ -n "$IS_REMOTE" ]; then on_server "$REMOTE_BIN" "$@"; else "$LOCAL_BIN" "$@"; fi
 }
 srv_kill() {
   [ -n "$SRV" ] || return 0
   if [ -n "$REMOTE" ]; then ssh "$REMOTE" "kill $SRV" 2>/dev/null
+  elif [ -n "$VBOX" ]; then vbox_ps "taskkill /F /T /PID $SRV | Out-Null" >/dev/null 2>&1
   else kill "$SRV" 2>/dev/null; fi
 }
 fail() { echo "E2E FAIL: $*" >&2; srv_kill; exit 1; }
@@ -107,12 +212,12 @@ echo "== compliance (static) =="
 "$HERE/scripts/check-transport-complete.sh" || fail "transport does not match the delivered footprint"
 
 echo "== build =="
-if [ -n "$REMOTE" ]; then
+if [ -n "$IS_REMOTE" ]; then
   # Nothing here can build or test the other platform's binary; that is CI's job
   # and the reason this mode exists. Check the one thing that is checkable from
   # here: the binary is present, runs, and its RFC backend and DuckDB load.
-  on_server "$REMOTE_BIN" --smoke || fail "--smoke on $REMOTE"
-  echo "   remote binary smoke OK on $REMOTE (build + unit tests are CI's, not ours)"
+  on_server "$REMOTE_BIN" --smoke || fail "--smoke on $TARGET_LABEL"
+  echo "   remote binary smoke OK on $TARGET_LABEL (build + unit tests are CI's, not ours)"
 else
   [ -f "$ERPL_PROTO_ROOT/Cargo.toml" ] \
     || fail "erpl-proto is missing at $ERPL_PROTO_ROOT (git submodule update --init erpl-proto)"
@@ -130,13 +235,21 @@ else
 fi
 
 echo "== start server =="
-on_server rm -f /tmp/erpl_rev_sap_export.parquet
+if [ -n "$VBOX" ]; then
+  vbox_ps "New-Item -ItemType Directory -Force -Path 'C:\tmp' | Out-Null; Remove-Item -Force -ErrorAction SilentlyContinue 'C:\tmp\erpl_rev_sap_export.parquet'" >/dev/null
+else
+  on_server rm -f /tmp/erpl_rev_sap_export.parquet
+fi
 # The taxi fixture is read by DuckDB, so it has to exist on the SERVER's disk,
 # not this one. Ship it there every run rather than assume: it is 654 bytes, and
 # a stale copy is a confusing failure three stages later.
 if [ -n "$REMOTE" ]; then
   scp -q "$HERE/data/taxi.parquet" "$REMOTE:/tmp/erpl_taxi.parquet" \
     || fail "copy the taxi fixture to $REMOTE"
+elif [ -n "$VBOX" ]; then
+  VBoxManage guestcontrol "$VBOX" copyto --username "$VBOX_USER" --passwordfile "$VBOX_PWFILE" \
+    "$HERE/data/taxi.parquet" 'C:\tmp\erpl_taxi.parquet' \
+    || fail "copy the taxi fixture to $VBOX"
 else
   cp "$HERE/data/taxi.parquet" /tmp/erpl_taxi.parquet || fail "stage the taxi fixture"
 fi
@@ -145,24 +258,39 @@ fi
 E2E_DB="/tmp/erpl_e2e_$$.duckdb"
 # A per-run port, so two e2e runs on one machine do not fight over it.
 ERPL_REV_METRICS_PORT="${ERPL_REV_METRICS_PORT:-$(( 19000 + ($$ % 1000) ))}"
-on_server rm -f "$E2E_DB" "$E2E_DB".wal
-if [ -n "$REMOTE" ]; then
-  # Detached, and its pid comes back so srv_kill can reach it. `ssh -n` keeps the
-  # remote process off this script's stdin.
-  SRV=$(ssh -n "$REMOTE" "ERPL_REV_GWHOST=$GWHOST ERPL_REV_GWSERV=3300 \
-        nohup $(printf '%q' "$REMOTE_BIN") --db $E2E_DB \
-        > /tmp/erpl_e2e_srv.log 2>&1 & echo \$!") \
-    || fail "start the server on $REMOTE"
+if [ -n "$VBOX" ]; then
+  E2E_DB_WIN="C:\\tmp\\erpl_e2e_$$.duckdb"
+  vbox_ps "Remove-Item -Force -ErrorAction SilentlyContinue $(ps_quote "$E2E_DB_WIN"),$(ps_quote "${E2E_DB_WIN}.wal"),'C:\tmp\erpl_e2e_srv.log'" >/dev/null
+  # Launch detached via cmd.exe through WMI Win32_Process.Create so VBoxManage
+  # guestcontrol does not wait on inherited stdout/stderr handles.
+  # WorkingDirectory C:\ lets DuckDB resolve ABAP /tmp/*.parquet literals to C:\tmp\*.parquet.
+  WIN_CMD="cmd.exe /c \"set ERPL_REV_GWHOST=${GWHOST}&& set ERPL_REV_GWSERV=3300&& \"\"${REMOTE_BIN}\"\" --db \"\"${E2E_DB_WIN}\"\" > C:\\tmp\\erpl_e2e_srv.log 2>&1\""
+  SRV=$(vbox_ps "\$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $(ps_quote "$WIN_CMD"); CurrentDirectory = 'C:\' }; if (\$r.ReturnValue -ne 0) { Write-Error \"WMI Create failed: \$(\$r.ReturnValue)\"; exit 1 }; \$r.ProcessId" | grep -oE '[0-9]+' | tail -1)
+  [ -n "$SRV" ] || fail "start the server on $VBOX"
   sleep 8
-  ssh "$REMOTE" "kill -0 $SRV" 2>/dev/null \
-    || { ssh "$REMOTE" "cat /tmp/erpl_e2e_srv.log"; SRV=""; fail "server died on $REMOTE"; }
-  echo "   server up on $REMOTE (pid $SRV), registered at gateway $GWHOST:3300"
+  vbox_ps "if (Get-Process -Id $SRV -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }" \
+    || { vbox_ps "Get-Content 'C:\tmp\erpl_e2e_srv.log' -ErrorAction SilentlyContinue"; SRV=""; fail "server died on $VBOX"; }
+  echo "   server up on $VBOX (pid $SRV), registered at gateway $GWHOST:3300"
 else
-  LD_LIBRARY_PATH="$RFC_LIB_DIR" "$LOCAL_BIN" --db "$E2E_DB" \
-      --metrics-port "$ERPL_REV_METRICS_PORT" >/tmp/erpl_e2e_srv.log 2>&1 &
-  SRV=$!
-  sleep 6
-  ps -p "$SRV" >/dev/null || { cat /tmp/erpl_e2e_srv.log; fail "server died"; }
+  on_server rm -f "$E2E_DB" "$E2E_DB".wal
+  if [ -n "$REMOTE" ]; then
+    # Detached, and its pid comes back so srv_kill can reach it. `ssh -n` keeps the
+    # remote process off this script's stdin.
+    SRV=$(ssh -n "$REMOTE" "ERPL_REV_GWHOST=$GWHOST ERPL_REV_GWSERV=3300 \
+          nohup $(printf '%q' "$REMOTE_BIN") --db $E2E_DB \
+          > /tmp/erpl_e2e_srv.log 2>&1 & echo \$!") \
+      || fail "start the server on $REMOTE"
+    sleep 8
+    ssh "$REMOTE" "kill -0 $SRV" 2>/dev/null \
+      || { ssh "$REMOTE" "cat /tmp/erpl_e2e_srv.log"; SRV=""; fail "server died on $REMOTE"; }
+    echo "   server up on $REMOTE (pid $SRV), registered at gateway $GWHOST:3300"
+  else
+    LD_LIBRARY_PATH="$RFC_LIB_DIR" "$LOCAL_BIN" --db "$E2E_DB" \
+        --metrics-port "$ERPL_REV_METRICS_PORT" >/tmp/erpl_e2e_srv.log 2>&1 &
+    SRV=$!
+    sleep 6
+    ps -p "$SRV" >/dev/null || { cat /tmp/erpl_e2e_srv.log; fail "server died"; }
+  fi
 fi
 
 
@@ -230,7 +358,11 @@ echo "== Ingest E2E (SAP T000 -> parquet, UPSERT) =="
 run ZCL_ERPL_REV_INGEST abap/zcl_erpl_rev_ingest.abap
 echo "$OUT" | grep -q 'ERPL-REV-UPSERT' || fail "ingest upsert verify ($OUT)"
 echo "$OUT" | grep -q 'affected=' || fail "ingest affected"
-on_server test -f /tmp/erpl_rev_sap_export.parquet || fail "parquet not written"
+if [ -n "$VBOX" ]; then
+  vbox_ps "if (Test-Path 'C:\tmp\erpl_rev_sap_export.parquet') { exit 0 } else { exit 1 }" || fail "parquet not written"
+else
+  on_server test -f /tmp/erpl_rev_sap_export.parquet || fail "parquet not written"
+fi
 echo "   ingest OK (parquet written, upsert verified)"
 
 suite console ZCL_ERPL_REV_CONSOLETEST abap/zcl_erpl_rev_consoletest.abap CONSOLE 9 "" \
@@ -343,17 +475,29 @@ cli_nocreds() {
     # below: the credentials, not SAP_HOST/PORT/CLIENT. Removing those too would
     # make the command fail for want of an address and look like it passed.
     REMOTE_ENV="${REMOTE_ENV}unset SAP_USER SAP_PASSWORD ERPL_REV_SAP_PASSWORD; " cli "$@"
+  elif [ -n "$VBOX" ]; then
+    local saved_env="$VBOX_ENV"
+    VBOX_ENV="${VBOX_ENV}Remove-Item Env:SAP_USER,Env:SAP_PASSWORD,Env:ERPL_REV_SAP_PASSWORD -ErrorAction SilentlyContinue; "
+    cli "$@"
+    local rc=$?
+    VBOX_ENV="$saved_env"
+    return $rc
   else
     env -u SAP_USER -u SAP_PASSWORD -u ERPL_REV_SAP_PASSWORD "$LOCAL_BIN" "$@"
   fi
 }
 
 # The state file lives next to the server, so it is checked next to the server.
-on_server sh -c 'S="${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}}/erpl-rev/server.json"
-  [ -f "$S" ] || { echo "no server state file at $S" >&2; exit 1; }
-  M=$(stat -c %a "$S" 2>/dev/null || stat -f %Lp "$S")
-  [ "$M" = 600 ] || { echo "state file is $M, not 0600 -- it holds the quack token" >&2; exit 1; }' \
-  || fail "server runtime state file"
+if [ -n "$VBOX" ]; then
+  vbox_ps "\$p = Join-Path \$env:LOCALAPPDATA 'erpl-rev\server.json'; if (-not (Test-Path \$p)) { Write-Error \"no server state file at \$p\"; exit 1 }; \$acl = Get-Acl \$p; \$bad = \$acl.Access | Where-Object { \$_.AccessControlType -eq 'Allow' -and \$_.IdentityReference.Value -match '(^|\\\\)(Everyone|Users|Authenticated Users)$' }; if (\$bad) { Write-Error \"state file ACL too broad: \$(\$bad.IdentityReference.Value -join ', ')\"; exit 1 }; exit 0" \
+    || fail "server runtime state file"
+else
+  on_server sh -c 'S="${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}}/erpl-rev/server.json"
+    [ -f "$S" ] || { echo "no server state file at $S" >&2; exit 1; }
+    M=$(stat -c %a "$S" 2>/dev/null || stat -f %Lp "$S")
+    [ "$M" = 600 ] || { echo "state file is $M, not 0600 -- it holds the quack token" >&2; exit 1; }' \
+    || fail "server runtime state file"
+fi
 
 # 1. Zero-config: no flags, finds the running server.
 OUT="$(cli sql "SELECT 42 AS answer" 2>&1)" || fail "sql failed: $OUT"
@@ -580,7 +724,7 @@ echo "   sync unpark releases a parked target and clears its backoff"
 # Local only. In remote mode the server runs on another host and the port is
 # loopback-bound there, so curling it from here fails unconditionally -- a lane
 # that cannot pass is not a test, it is a broken build.
-if [ -z "$REMOTE" ] && command -v curl >/dev/null 2>&1; then
+if [ -z "$IS_REMOTE" ] && command -v curl >/dev/null 2>&1; then
   MET="$(curl -s --max-time 5 "http://127.0.0.1:${ERPL_REV_METRICS_PORT}/metrics" 2>&1 || true)"
   grep -q "# TYPE erpl_rev_target_lag_seconds gauge" <<<"$MET"     || fail "the metrics endpoint served no target gauge: $(head -c 300 <<<"$MET")"
   grep -q "erpl_rev_daemon_up" <<<"$MET" || fail "no daemon gauge in the exposition"
@@ -596,7 +740,7 @@ fi
 # element tree the live display uses, so what a script sees is what an operator
 # sees -- a second formatter would drift from the first.
 # Same reason: `top` reads the server's database over its loopback listener.
-if [ -n "$REMOTE" ]; then
+if [ -n "$IS_REMOTE" ]; then
   echo "   top --once skipped (remote server)"
 else
 TOP="$(cli top --once 2>&1 || true)"
@@ -645,10 +789,14 @@ grep -q "sync create" <<<"$CPU"  || fail "cdc provision on an unregistered targe
 echo "   cdc provision on an unregistered target points at sync create"
 
 srv_kill; sleep 1
-on_server rm -f "$E2E_DB" "$E2E_DB".wal /tmp/erpl_taxi.parquet
+if [ -n "$VBOX" ]; then
+  vbox_ps "Remove-Item -Force -ErrorAction SilentlyContinue $(ps_quote "$E2E_DB_WIN"),$(ps_quote "${E2E_DB_WIN}.wal"),'C:\tmp\erpl_taxi.parquet','C:\tmp\erpl_rev_sap_export.parquet','C:\tmp\erpl_e2e_srv.log'" >/dev/null
+else
+  on_server rm -f "$E2E_DB" "$E2E_DB".wal /tmp/erpl_taxi.parquet
+fi
 # ldd is this box's; a remote binary is a different platform's and was linked by
 # CI, which has its own check.
-if [ -z "$REMOTE" ]; then
+if [ -z "$IS_REMOTE" ]; then
   echo "== SDK-absence check =="
   if ldd ./build/erpl_rev_server | grep -Ei 'libsapucum|libicu'; then
     fail "libsapucum or ICU is still linked"
@@ -675,7 +823,7 @@ fi
 # The fixture is a real v1 file written by the binary from before the schema was
 # versioned -- not a hand-made one, which would only prove the migration agrees
 # with my idea of v1.
-if [ -z "$REMOTE" ]; then
+if [ -z "$IS_REMOTE" ]; then
   echo "== upgrade =="
   UPG_DB="/tmp/erpl_upgrade_$$.duckdb"
   rm -f "$UPG_DB" "$UPG_DB".wal
