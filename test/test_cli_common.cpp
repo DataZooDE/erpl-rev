@@ -349,7 +349,7 @@ TEST_CASE("sync help answers about the verb", "[cli]") {
 // ---------------------------------------------------------------------------
 
 TEST_CASE("destination: which names are allowed", "[cli][destination]") {
-    for (std::string good : {"ERPL_REV", "ERPL_REV_QA", "erpl_rev_qa", "ERPL_REV2",
+    for (std::string good : {"ERPL_REV", "ERPL_REV_QA", "erpl_rev_qa", "ERPL_REV_2",
                              "ERPL_REV_ABCDEFGHIJKLMNOP"}) {   // 25
         INFO(good);
         CHECK(CheckDestination(good).empty());
@@ -358,7 +358,8 @@ TEST_CASE("destination: which names are allowed", "[cli][destination]") {
     CheckDestination(small);
     CHECK(small == "ERPL_REV_QA");
     for (std::string bad : {"", "QA", "ERPL_RE", "ERPL_REV_", "ERPL_REV__QA", "ERPL_REV-QA",
-                            "ERPL_REV QA", "ERPL_REV'", "ERPL_REV_ABCDEFGHIJKLMNOPQ"}) {   // 26
+                            "ERPL_REV QA", "ERPL_REV'", "ERPL_REV_ABCDEFGHIJKLMNOPQ",   // 26
+                            "ERPL_REV2", "ERPL_REVERSE", "ERPL_REV_QA_"}) {
         INFO(bad);
         CHECK_FALSE(CheckDestination(bad).empty());
     }

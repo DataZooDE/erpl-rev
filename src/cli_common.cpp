@@ -337,13 +337,14 @@ std::string CheckDestination(std::string &name) {
     // The fixed start: all erpl-rev destinations are found by reading, stand
     // together in SM59, SM37 and SMGW, and `setup` can never overwrite a
     // foreign one. 25: the longest job name adds 7 and SAP allows 32.
-    bool ok = name.rfind(kDefaultDestination, 0) == 0 && name.size() <= 25 &&
-              name.back() != '_' && name.find("__") == std::string::npos;
+    bool ok = name == kDefaultDestination ||
+              (name.rfind("ERPL_REV_", 0) == 0 && name.size() <= 25 &&
+               name.back() != '_' && name.find("__") == std::string::npos);
     for (char c : name)
         ok = ok && (std::isalnum(static_cast<unsigned char>(c)) || c == '_');
     if (ok) return {};
     return "'" + name + "' is not a destination of erpl-rev: ERPL_REV, or a name that starts "
-           "with ERPL_REV, at most 25 of A-Z, 0-9 and _, without __ and not ending in _.";
+           "with ERPL_REV_, at most 25 of A-Z, 0-9 and _, without __ and not ending in _.";
 }
 
 std::string CheckProgramId(const std::string &pid) {

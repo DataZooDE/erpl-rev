@@ -129,3 +129,31 @@ TEST_CASE("abap: loads and trigger changes first ask whether one server answers"
         CHECK(method("ZCL_ERPL_REV_CDC", m).find("zcl_erpl_rev_util=>check_server(") != std::string::npos);
     }
 }
+
+namespace {
+
+std::string Method(const std::string &asset, const std::string &name) {
+    const std::string all = Source(asset);
+    const auto at = all.find("METHOD " + name + ".");
+    REQUIRE(at != std::string::npos);
+    return all.substr(at, all.find("ENDMETHOD.", at) - at);
+}
+
+bool Has(const std::string &text, const std::string &part) {
+    return text.find(part) != std::string::npos;
+}
+
+} // namespace
+
+TEST_CASE("abap: a destination is ERPL_REV or ERPL_REV_<something>", "[destination][abap]") {
+    const std::string use = Method("ZCL_ERPL_REV_UTIL", "use_destination");
+    CHECK(Has(use, "NP 'ERPL_REV_*'"));
+    CHECK(Has(use, "strlen( lv_d ) > 25"));
+    CHECK(Has(use, "CS '__'"));
+    CHECK(Has(use, "CP '*_'"));
+    CHECK(Has(use, "CN 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_'"));
+    CHECK(Has(use, "or a name that starts with ERPL_REV_"));
+    // No name holds two underscores, so two servers never build the same one.
+    CHECK(Has(Method("ZCL_ERPL_REV_DELTA", "ape_sub_name"),
+              "|{ rv }__{ substring_after( val = lv_dest sub = `ERPL_REV_` ) }|"));
+}

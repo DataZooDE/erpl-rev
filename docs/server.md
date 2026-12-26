@@ -82,7 +82,7 @@ this host and program ID.
 ## A second server at the same SAP system
 
 Each server has one name, its **destination**: `ERPL_REV`, or a name that starts
-with `ERPL_REV` (at most 25 of A-Z, 0-9 and `_`, no `__`, not ending in `_`). Three
+with `ERPL_REV_` (at most 25 of A-Z, 0-9 and `_`, no `__`, not ending in `_`). Three
 steps add a second one:
 
 ```bash

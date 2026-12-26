@@ -1482,7 +1482,8 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     rv = iv.
     IF zcl_erpl_rev_util=>gv_dest <> 'ERPL_REV'.
       DATA(lv_dest) = CONV string( zcl_erpl_rev_util=>gv_dest ).
-      rv = |{ rv }_{ substring_after( val = lv_dest sub = `ERPL_REV_` ) }|.
+      " No destination holds two underscores, so two servers never build the same name.
+      rv = |{ rv }__{ substring_after( val = lv_dest sub = `ERPL_REV_` ) }|.
     ENDIF.
   ENDMETHOD.
 

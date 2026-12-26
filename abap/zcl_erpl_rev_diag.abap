@@ -43,7 +43,7 @@ CLASS zcl_erpl_rev_diag IMPLEMENTATION.
     " Every erpl-rev destination and who answers there. Codes only: older command
     " lines search the whole output for words of an error message.
     SELECT rfcdest, rfcoptions FROM rfcdes
-      WHERE rfcdest LIKE 'ERPL/_REV%' ESCAPE '/' AND rfctype = 'T'
+      WHERE ( rfcdest = 'ERPL_REV' OR rfcdest LIKE 'ERPL/_REV/_%' ESCAPE '/' ) AND rfctype = 'T'
       ORDER BY rfcdest INTO TABLE @DATA(lt_dest).
     out->write( |destinations count={ lines( lt_dest ) }| ).
     SELECT COUNT(*) FROM tfdir

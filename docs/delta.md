@@ -87,7 +87,7 @@ Re-running `sync create` on an existing target is create-or-update, as with
 the other methods.
 
 [Another server](server.md#a-second-server-at-the-same-sap-system) than
-`ERPL_REV` adds the rest of its name in SAP (`SALES` becomes `SALES_QA` at
+`ERPL_REV` adds the rest of its name in SAP (`SALES` becomes `SALES__QA` at
 `ERPL_REV_QA`), and the whole name may have 30 characters. Do not use such a name
 by hand at `ERPL_REV`.
 

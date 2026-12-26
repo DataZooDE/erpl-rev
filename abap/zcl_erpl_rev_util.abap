@@ -568,9 +568,11 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
       lv_d = c_dest.
     ENDIF.
     IF lv_d <> c_dest.
-      IF lv_d NP 'ERPL_REV*' OR strlen( lv_d ) > 25.
-        rv_error = |{ lv_d } is not an erpl-rev destination: ERPL_REV, or a name | &&
-                   |that starts with it, at most 25 characters|.
+      IF lv_d NP 'ERPL_REV_*' OR strlen( lv_d ) > 25 OR lv_d CS '__' OR lv_d CP '*_'
+          OR lv_d CN 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_'.
+        rv_error = |{ lv_d } is not an erpl-rev destination: ERPL_REV, | &&
+                   |or a name that starts with ERPL_REV_ (at most 25 of A-Z, 0-9 and _, | &&
+                   |without __ and not ending in _)|.
         RETURN.
       ENDIF.
       DATA lv_dest TYPE rfcdes-rfcdest.
