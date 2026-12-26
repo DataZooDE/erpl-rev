@@ -1289,3 +1289,95 @@ TEST_CASE("cycle: a reload that creates the target is still a reload", "[cycle]"
     CHECK(r.ins == 1);
     CHECK(Scalar(con, "SELECT count(*) FROM fresh_f") == "1");
 }
+
+// --- Column names that are SQL words or carry a slash ------------------------
+
+namespace {
+const std::string kAwkwardStage =
+    "(\"order\" INTEGER, \"/bic/zf\" VARCHAR, \"primary\" VARCHAR, \"limit\" VARCHAR)";
+
+void RegisterAwkward(duckdb::Connection &con, const std::string &chg_col,
+                     const std::string &wm_kind, const std::string &wm_value) {
+    schema::Migrate(con, "test");
+    Exec(con, "INSERT INTO _erpl_rev_delta_state "
+              "(target, method, source_from, keys, chg_col, wm_kind, wm_value, safety_secs, "
+              " cadence, status, log_enabled) VALUES "
+              "('aw','WATERMARK','ZAW','ORDER,/BIC/ZF','" + chg_col + "','" + wm_kind + "','" +
+              wm_value + "',120,'manual','IDLE',true)");
+}
+
+void RunAwkward(duckdb::Connection &con, LoadType load, const std::string &cols,
+                const std::string &rows) {
+    const auto b = cycle::Begin(con, "aw", load, kReadStart);
+    Exec(con, "CREATE TABLE " + b.stage_table + cols);
+    Exec(con, "INSERT INTO " + b.stage_table + " VALUES " + rows);
+    cycle::Commit(con, "aw", b.run_id, {1});
+}
+}  // namespace
+
+TEST_CASE("cycle: create, merge and reload with columns named like SQL words",
+          "[cycle][log][quoted]") {
+    duckdb::DuckDB db(nullptr);
+    duckdb::Connection con(db);
+    RegisterAwkward(con, "LIMIT", "NUMTS", "");
+
+    RunAwkward(con, LoadType::Delta, kAwkwardStage,
+               "(1,'x','a','20260905090000'),(2,'x','b','20260905090000')");
+    CHECK(Scalar(con, "SELECT count(*) FROM aw") == "2");
+    // The key of a self-made target is added best-effort, so a mistake is silent.
+    CHECK(Scalar(con, "SELECT count(*) FROM duckdb_constraints() WHERE table_name='aw' "
+                      "AND constraint_type='PRIMARY KEY'") == "1");
+
+    // Drift adds a column: the change log has to follow.
+    Exec(con, "ALTER TABLE aw ADD COLUMN \"group\" VARCHAR");
+    RunAwkward(con, LoadType::Delta,
+               kAwkwardStage.substr(0, kAwkwardStage.size() - 1) + ", \"group\" VARCHAR)",
+               "(2,'x','b2','20260905110000','g'),(3,'x','c','20260905110000','g')");
+    const auto log = cycle::ChangeLogName("aw");
+    CHECK(Scalar(con, "SELECT string_agg(\"primary\", ',' ORDER BY \"order\") FROM aw") ==
+          "a,b2,c");
+    CHECK(Scalar(con, "SELECT string_agg(_op || \"group\", ',' ORDER BY \"order\") FROM " + log +
+                      " WHERE \"group\" IS NOT NULL") == "Ug,Ig");
+    CHECK(Scalar(con, "SELECT count(*) FROM " + log + " WHERE _commit_ts IS NULL") == "0");
+
+    // A reload removes row 1 and records it.
+    RunAwkward(con, LoadType::Full,
+               kAwkwardStage.substr(0, kAwkwardStage.size() - 1) + ", \"group\" VARCHAR)",
+               "(2,'x','b2','20260905110000','g'),(3,'x','c','20260905110000','g')");
+    CHECK(Scalar(con, "SELECT count(*) FROM aw") == "2");
+    CHECK(Scalar(con, "SELECT _op FROM " + log + " WHERE \"order\"=1 ORDER BY _seq DESC "
+                      "LIMIT 1") == "D");
+}
+
+TEST_CASE("cycle: a counter column named like an SQL word sets the watermark",
+          "[cycle][quoted]") {
+    duckdb::DuckDB db(nullptr);
+    duckdb::Connection con(db);
+    RegisterAwkward(con, "ORDER", "INT", "0");
+    RunAwkward(con, LoadType::Delta, kAwkwardStage, "(41,'x','a','l')");
+    CHECK(Scalar(con, "SELECT wm_value FROM _erpl_rev_delta_state").find("41") !=
+          std::string::npos);
+}
+
+TEST_CASE("cycle: change and time columns with a slash give the commit time",
+          "[cycle][ts][quoted]") {
+    struct Case { std::string kind, type, value, epoch; };
+    for (const Case &c : {Case{"NUMTS", "VARCHAR", "'20260905100000'", "1788602400"},
+                          Case{"DATETIME", "DATE", "DATE '2026-09-05'", "1788602400"},
+                          Case{"DATE", "DATE", "DATE '2026-09-05'", "1788566400"}}) {
+        INFO(c.kind);
+        duckdb::DuckDB db(nullptr);
+        duckdb::Connection con(db);
+        // A hand written registration may carry blanks around the names.
+        RegisterAwkward(con, "/BIC/CHDAT ", c.kind, "");
+        Exec(con, "UPDATE _erpl_rev_delta_state SET time_col=' /BIC/CHTIM'");
+        const auto b = cycle::Begin(con, "aw", LoadType::Delta, kReadStart, "20260905120000");
+        Exec(con, "CREATE TABLE " + b.stage_table + "(\"order\" INTEGER, \"/bic/zf\" VARCHAR, "
+                  "\"/bic/chdat\" " + c.type + ", \"/bic/chtim\" TIME)");
+        Exec(con, "INSERT INTO " + b.stage_table + " VALUES (1,'x'," + c.value +
+                      ",TIME '10:00:00')");
+        cycle::Commit(con, "aw", b.run_id, {1});
+        CHECK(Scalar(con, "SELECT CAST(epoch(_commit_ts) AS BIGINT) FROM " +
+                          cycle::ChangeLogName("aw")) == c.epoch);
+    }
+}

@@ -65,6 +65,13 @@ replication dashboard — see [`control-tables.md`](control-tables.md#what-each-
 
 See the design study (HLD + ADRs) for the rationale behind each decision.
 
+### Column names
+
+- **Server engine** — Catch2 (`[quoted]`, run by `make test`): columns named like
+  SQL words and slash names through every ingest and apply path.
+- **E2E on A4H** — `ZCL_ERPL_REV_REPLTEST` replicates `T006`, which has a column
+  named `PRIMARY`. ABAP Unit on `ZCL_ERPL_REV_UTIL` checks the DDL text.
+
 ### The APE path
 
 - **Server engine** — Catch2 (`test/test_ape_cycle.cpp`, `test/test_ape_register.cpp`,

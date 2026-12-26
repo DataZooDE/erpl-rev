@@ -1306,3 +1306,129 @@ TEST_CASE("SnapshotMerge: all-key table (no non-key columns to update)",
     REQUIRE(db.Query("SELECT count(*) AS c FROM ek").rows[0] == R"({"c":2})");
     REQUIRE(db.Query("SELECT count(*) AS c FROM ek WHERE a=3 AND b=3").rows[0] == R"({"c":1})");
 }
+
+// --- Column names that are SQL words (T006 has PRIMARY) or carry a slash ----
+
+namespace {
+// What the server creates itself: lower case. And what ABAP sends: upper case.
+const std::string kAwkwardCols =
+    "(\"order\" VARCHAR, \"/bic/zf\" VARCHAR, \"primary\" VARCHAR, \"group\" DATE, "
+    "PRIMARY KEY(\"order\",\"/bic/zf\"))";
+const std::string kAbapDdl =
+    "CREATE TABLE IF NOT EXISTS a(\"ORDER\" VARCHAR, \"/BIC/ZF\" VARCHAR, \"PRIMARY\" VARCHAR, "
+    "\"GROUP\" DATE, PRIMARY KEY (\"ORDER\",\"/BIC/ZF\"))";
+const std::vector<std::string> kAwkwardKeys = {"ORDER", "/BIC/ZF"};
+
+std::string AwkwardDump(DuckDbBridge &db) {
+    std::string out;
+    for (const auto &r : db.Query("SELECT * FROM a ORDER BY \"order\"").rows) out += r + "\n";
+    return out;
+}
+}  // namespace
+
+TEST_CASE("Ingest JSON: columns named like SQL words", "[bridge][ingest][quoted]") {
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE a" + kAwkwardCols);
+    db.Ingest("a", R"([{"order":"1","/bic/zf":"x","primary":"p","group":null}])",
+              IngestMode::Insert, {}, "", "", "");
+    db.Ingest("a", R"([{"order":"1","/bic/zf":"x","primary":"q","group":null}])",
+              IngestMode::Upsert, kAwkwardKeys, "", "", "");
+    CHECK(AwkwardDump(db) == R"({"order":"1","/bic/zf":"x","primary":"q","group":null})" "\n");
+}
+
+TEST_CASE("IngestBxml: columns named like SQL words, insert, upsert and merge",
+          "[bridge][ingest][bxml][quoted]") {
+    DuckDbBridge db;
+    sxml::Table t;
+    t.columns = {"ORDER", "/BIC/ZF", "PRIMARY", "GROUP"};
+    t.rows = {{"1", "x", "a", "2024-01-15"}, {"2", "x", "b", "0000-00-00"}};
+    CHECK(db.IngestBxml("a", sxml::Encode("DATA", t), IngestMode::Insert, {}, "", "",
+                        kAbapDdl) == 2);
+
+    t.rows = {{"1", "x", "a2", "0000-00-00"}, {"3", "x", "c", "2024-03-01"}};
+    db.IngestBxml("a", sxml::Encode("DATA", t), IngestMode::Upsert, kAwkwardKeys, "", "", "");
+    CHECK(AwkwardDump(db) ==
+          R"({"ORDER":"1","/BIC/ZF":"x","PRIMARY":"a2","GROUP":null})" "\n"
+          R"({"ORDER":"2","/BIC/ZF":"x","PRIMARY":"b","GROUP":null})" "\n"
+          R"({"ORDER":"3","/BIC/ZF":"x","PRIMARY":"c","GROUP":"2024-03-01"})" "\n");
+
+    // The operation column is named like an SQL word too.
+    t.columns = {"ORDER", "/BIC/ZF", "PRIMARY", "GROUP", "CHECK"};
+    t.rows = {{"1", "x", "a3", "2024-04-01", "U"},
+              {"2", "x", "", "0000-00-00", "D"},
+              {"4", "x", "d", "0000-00-00", "I"}};
+    db.IngestBxml("a", sxml::Encode("DATA", t), IngestMode::Merge, kAwkwardKeys, "", "", "",
+                  "CHECK");
+    CHECK(AwkwardDump(db) ==
+          R"({"ORDER":"1","/BIC/ZF":"x","PRIMARY":"a3","GROUP":"2024-04-01"})" "\n"
+          R"({"ORDER":"3","/BIC/ZF":"x","PRIMARY":"c","GROUP":"2024-03-01"})" "\n"
+          R"({"ORDER":"4","/BIC/ZF":"x","PRIMARY":"d","GROUP":null})" "\n");
+
+    // Merge with an operation column and no keys appends the rows that are not deletes.
+    db.Execute("CREATE TABLE n(\"order\" VARCHAR)");
+    sxml::Table u;
+    u.columns = {"ORDER", "CHECK"};
+    u.rows = {{"1", "I"}, {"2", "D"}};
+    db.IngestBxml("n", sxml::Encode("DATA", u), IngestMode::Merge, {}, "", "", "", "CHECK");
+    CHECK(db.Query("SELECT count(*) AS c FROM n").rows[0] == R"({"c":1})");
+}
+
+TEST_CASE("IngestBxml: the kernel's spelling of a slash name reaches its column",
+          "[bridge][ingest][bxml][quoted]") {
+    DuckDbBridge db;
+    sxml::Table t;
+    t.columns = {"_-BIC_-ZF"};
+    t.rows = {{"x"}};
+    db.IngestBxml("k", sxml::Encode("DATA", t), IngestMode::Insert, {}, "", "",
+                  "CREATE TABLE k(\"/BIC/ZF\" VARCHAR)");
+    CHECK(db.Query("SELECT \"/bic/zf\" AS v FROM k").rows[0] == R"({"v":"x"})");
+}
+
+TEST_CASE("SnapshotMerge: columns named like SQL words, with the change log",
+          "[bridge][snapshot][quoted]") {
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE a" + kAwkwardCols);
+    db.Execute("INSERT INTO a VALUES ('1','x','a',NULL),('2','x','b',NULL)");
+    db.Execute("INSERT INTO _erpl_rev_delta_state (target, method, source_from, keys, "
+               "log_enabled) VALUES ('a','SNAPSHOT','SRC','ORDER,/BIC/ZF',true)");
+    db.Execute("CREATE TABLE a__snap(\"order\" VARCHAR, \"/bic/zf\" VARCHAR, "
+               "\"primary\" VARCHAR, \"group\" DATE, \"limit\" INTEGER)");
+    db.Execute("INSERT INTO a__snap VALUES ('1','x','a2',NULL,7),('3','x','c',NULL,8)");
+
+    const auto res = db.SnapshotMerge("a", "a__snap", kAwkwardKeys);
+
+    CHECK(res.ins == 1);
+    CHECK(res.upd == 1);
+    CHECK(res.del == 1);
+    CHECK(AwkwardDump(db) ==
+          R"({"order":"1","/bic/zf":"x","primary":"a2","group":null,"limit":7})" "\n"
+          R"({"order":"3","/bic/zf":"x","primary":"c","group":null,"limit":8})" "\n");
+    const auto log = db.Query("SELECT _op, \"order\", \"primary\", \"limit\" FROM " +
+                              cycle::ChangeLogName("a") + " ORDER BY \"order\"");
+    REQUIRE(log.rows.size() == 3);
+    CHECK(log.rows[0] == R"({"_op":"U","order":"1","primary":"a2","limit":7})");
+    CHECK(log.rows[1] == R"({"_op":"D","order":"2","primary":"b","limit":null})");
+    CHECK(log.rows[2] == R"({"_op":"I","order":"3","primary":"c","limit":8})");
+}
+
+TEST_CASE("Quoted names leave a target made with unquoted names as it was",
+          "[bridge][quoted]") {
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE old(MANDT VARCHAR, V VARCHAR, PRIMARY KEY (MANDT))");
+    db.Execute("INSERT INTO old VALUES ('100','a')");
+    db.Execute("CREATE VIEW old_v AS SELECT MANDT, V FROM old");
+
+    sxml::Table t;
+    t.columns = {"MANDT", "V"};
+    t.rows = {{"100", "b"}, {"200", "c"}};
+    db.IngestBxml("old", sxml::Encode("DATA", t), IngestMode::Upsert, {"mandt"}, "", "", "");
+    db.Execute("CREATE TABLE old__snap(mandt VARCHAR, v VARCHAR)");
+    db.Execute("INSERT INTO old__snap VALUES ('100','d'),('300','e')");
+    db.SnapshotMerge("old", "old__snap", {"MANDT"});
+
+    CHECK(db.Query("SELECT string_agg(column_name, ',' ORDER BY column_index) AS c FROM "
+                   "duckdb_columns() WHERE table_name='old'").rows[0] == R"({"c":"MANDT,V"})");
+    CHECK(db.Query("SELECT mandt FROM old ORDER BY MANDT").rows.size() == 2);
+    CHECK(db.Query("SELECT count(*) AS c FROM old_v WHERE v IN ('d','e')").rows[0] ==
+          R"({"c":2})");
+}

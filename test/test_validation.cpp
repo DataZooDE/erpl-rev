@@ -14,6 +14,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "validation.hpp"
+#include "duckdb_bridge.hpp"
 
 using namespace erpl_rev::validation;
 
@@ -175,4 +176,20 @@ TEST_CASE("validation: a key part containing the separator cannot collide",
     const auto k = plan.sql.substr(0, plan.sql.find(" AS k"));
     // The separator is only unambiguous if the parts are escaped first.
     CHECK(k.find("replace(") != std::string::npos);
+}
+
+TEST_CASE("validation: the plan runs on columns named like SQL words", "[validation][quoted]") {
+    erpl_rev::DuckDbBridge db;
+    db.Execute("CREATE TABLE t(\"order\" VARCHAR, \"primary\" VARCHAR, \"group\" DATE, "
+               "\"/bic/zf\" DECIMAL(10,2), \"limit\" BLOB)");
+    db.Execute("INSERT INTO t VALUES ('1','a ',DATE '2024-01-01',1.50,'x'::BLOB)");
+
+    Policy p;
+    p.mode = Mode::Full;
+    const std::vector<Field> fields{{"ORDER", "CHAR", 5, 0},   {"PRIMARY", "CHAR", 5, 0},
+                                    {"GROUP", "DATS", 8, 0},   {"/BIC/ZF", "DEC", 10, 2},
+                                    {"LIMIT", "RAW", 1, 0}};
+    const auto r = db.Query(BuildPlan(p, "t", fields, {"ORDER"}).sql);
+    REQUIRE(r.rows.size() == 1);
+    CHECK(r.rows[0] == R"({"k":"1","fp":"1|a|2024-01-01|1.50|78"})");
 }

@@ -779,15 +779,11 @@ std::string BuildInsert(const std::string &target,
                         IngestMode mode,
                         const std::vector<std::string> &key_cols) {
     std::ostringstream sql;
-    sql << "INSERT INTO " << target << " (";
-    for (size_t i = 0; i < cols.size(); i++) { if (i) sql << ","; sql << cols[i]; }
-    sql << ") VALUES (";
+    sql << "INSERT INTO " << target << " (" << sqlname::QuoteList(cols) << ") VALUES (";
     for (size_t i = 0; i < cell_sql.size(); i++) { if (i) sql << ","; sql << cell_sql[i]; }
     sql << ")";
     if (mode == IngestMode::Upsert && !key_cols.empty()) {
-        sql << " ON CONFLICT (";
-        for (size_t i = 0; i < key_cols.size(); i++) { if (i) sql << ","; sql << key_cols[i]; }
-        sql << ") DO UPDATE SET ";
+        sql << " ON CONFLICT (" << sqlname::QuoteList(key_cols) << ") DO UPDATE SET ";
         bool first = true;
         for (auto &col : cols) {
             bool is_key = false;
@@ -795,7 +791,7 @@ std::string BuildInsert(const std::string &target,
             if (is_key) continue;
             if (!first) sql << ",";
             first = false;
-            sql << col << "=excluded." << col;
+            sql << sqlname::QuoteIdent(col) << "=excluded." << sqlname::QuoteIdent(col);
         }
     }
     return sql.str();
@@ -941,15 +937,13 @@ long long DuckDbBridge::IngestBxml(const std::string &target,
 
         // One set-based statement with per-column casts (atomic: a bad cast
         // aborts the whole package and leaves the target unchanged).
-        // Use the target's actual (lowercased) column names everywhere. An
-        // UPPERCASE target column list in `INSERT … (COLS) … ON CONFLICT`
-        // mis-maps the conflict arbiter and nulls the key -- lowercase (matching
-        // the stored names) is safe.
+        // Column names are quoted (PRIMARY, /BIC/ZF) and lower-cased; DuckDB
+        // matches them case-insensitively, quoted or not.
         std::string proj;
         for (size_t i = 0; i < cols.size(); i++) {
             if (is_op(cols[i])) continue;
             if (!proj.empty()) proj += ",";
-            const std::string cn = LowerName(cols[i]);
+            const std::string cn = sqlname::QuoteIdent(LowerName(cols[i]));
             switch (coltypes[i].id()) {
                 case duckdb::LogicalTypeId::BLOB:
                 case duckdb::LogicalTypeId::VARCHAR:
@@ -979,7 +973,7 @@ long long DuckDbBridge::IngestBxml(const std::string &target,
         for (size_t i = 0; i < cols.size(); i++) {
             if (is_op(cols[i])) continue;
             if (!collist.empty()) collist += ",";
-            collist += LowerName(cols[i]);
+            collist += sqlname::QuoteIdent(LowerName(cols[i]));
         }
 
         // Apply mode. Upsert/Merge with keys apply as one native, atomic
@@ -1003,30 +997,32 @@ long long DuckDbBridge::IngestBxml(const std::string &target,
             std::string on, setlist, svals;
             for (size_t i = 0; i < key_cols.size(); i++) {
                 if (i) on += " AND ";
-                const std::string k = LowerName(key_cols[i]);
+                const std::string k = sqlname::QuoteIdent(LowerName(key_cols[i]));
                 on += "t." + k + " = s." + k;
             }
             for (size_t i = 0; i < cols.size(); i++) {
                 if (is_op(cols[i])) continue;
-                const std::string cn = LowerName(cols[i]);
+                const std::string name = LowerName(cols[i]);
+                const std::string cn = sqlname::QuoteIdent(name);
                 if (!svals.empty()) svals += ",";
                 svals += "s." + cn;
-                if (is_key(cn)) continue;
+                if (is_key(name)) continue;
                 if (!setlist.empty()) setlist += ",";
                 setlist += cn + "=s." + cn;
             }
             // Source: the cast projection, plus the op control column for delta MERGE.
             std::string src = "SELECT " + proj;
-            if (merge) src += ", " + opl;
+            const std::string op = sqlname::QuoteIdent(opl);
+            if (merge) src += ", " + op;
             src += " FROM " + src_rel;
 
             sql = "MERGE INTO " + target + " AS t USING (" + src + ") AS s ON " + on;
             if (merge) {
                 // op_col (I/U/D) drives the action: delete D rows, upsert I/U rows.
-                sql += " WHEN MATCHED AND lower(s." + opl + ") = 'd' THEN DELETE";
+                sql += " WHEN MATCHED AND lower(s." + op + ") = 'd' THEN DELETE";
                 if (!setlist.empty())
-                    sql += " WHEN MATCHED AND lower(s." + opl + ") IN ('i','u') THEN UPDATE SET " + setlist;
-                sql += " WHEN NOT MATCHED AND lower(s." + opl + ") IN ('i','u') THEN INSERT (" +
+                    sql += " WHEN MATCHED AND lower(s." + op + ") IN ('i','u') THEN UPDATE SET " + setlist;
+                sql += " WHEN NOT MATCHED AND lower(s." + op + ") IN ('i','u') THEN INSERT (" +
                        collist + ") VALUES (" + svals + ")";
             } else {
                 if (!setlist.empty()) sql += " WHEN MATCHED THEN UPDATE SET " + setlist;
@@ -1034,7 +1030,7 @@ long long DuckDbBridge::IngestBxml(const std::string &target,
             }
         } else {
             std::string sel = "SELECT " + proj + " FROM " + src_rel;
-            if (merge) sel += " WHERE lower(" + opl + ") IN ('i','u')";   // exclude deletes
+            if (merge) sel += " WHERE lower(" + sqlname::QuoteIdent(opl) + ") IN ('i','u')";   // exclude deletes
             sql = "INSERT INTO " + target + " (" + collist + ") " + sel;
         }
 
@@ -1172,7 +1168,7 @@ SnapshotResult DuckDbBridge::SnapshotMerge(const std::string &target,
         std::string j;
         for (size_t i = 0; i < keys.size(); i++) {
             if (i) j += " AND ";
-            const std::string k = LowerName(keys[i]);
+            const std::string k = sqlname::QuoteIdent(LowerName(keys[i]));
             j += a + "." + k + " = " + b + "." + k;
         }
         return j;
@@ -1203,12 +1199,13 @@ SnapshotResult DuckDbBridge::SnapshotMerge(const std::string &target,
     // update matched keys, insert new keys, delete target keys absent from the
     // snapshot — then drop the staging table, atomically. (HLD §4.3.)
     std::string setlist, collist, svals, tvals, changed;
-    for (const auto &[cn, type] : target_cols) {
+    for (const auto &[name, type] : target_cols) {
+        const std::string cn = sqlname::QuoteIdent(name);
         if (!collist.empty()) { collist += ","; svals += ","; tvals += ","; }
         collist += cn;
         svals += "s." + cn;
         tvals += "t." + cn;
-        if (is_key(cn)) continue;
+        if (is_key(name)) continue;
         if (!setlist.empty()) { setlist += ","; changed += " OR "; }
         setlist += cn + "=s." + cn;
         // Compared as the target will store it.
@@ -1487,11 +1484,10 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
         return cast_to(expr, to);                        // text: parse it
     };
 
-    // Lower-cased key list (DuckDB stores unquoted identifiers lower case).
+    // Lower-cased key list: the lookup key into the type maps. Quoted in SQL.
     std::vector<std::string> kl;
     for (auto &k : keys) kl.push_back(LowerName(k));
-    std::string keycsv;
-    for (size_t i = 0; i < kl.size(); i++) { if (i) keycsv += ","; keycsv += kl[i]; }
+    const std::string keycsv = sqlname::QuoteList(kl);
 
     // Coalesce: the latest staging row per key (highest "_seq" wins). Out-of-order
     // or duplicate sequences resolve deterministically by the window order.
@@ -1526,8 +1522,9 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
         std::string j;
         for (size_t i = 0; i < kl.size(); i++) {
             if (i) j += " AND ";
-            j += a + "." + kl[i] + " = " +
-                 coerce(b + "." + kl[i], src_type(kl[i], from_images), type_of(kl[i]));
+            const std::string k = sqlname::QuoteIdent(kl[i]);
+            j += a + "." + k + " = " +
+                 coerce(b + "." + k, src_type(kl[i], from_images), type_of(kl[i]));
         }
         return j;
     };
@@ -1606,7 +1603,8 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
         std::string on;
         for (size_t i = 0; i < kl.size(); i++) {
             if (i) on += " AND ";
-            on += "img." + kl[i] + " = " + cast_to("n." + kl[i], type_of(kl[i]));
+            const std::string k = sqlname::QuoteIdent(kl[i]);
+            on += "img." + k + " = " + cast_to("n." + k, type_of(kl[i]));
         }
         // The op and the trigger timestamp come from the LOG, not the images --
         // the images are only a source of values. Carried through so the change
@@ -1626,7 +1624,8 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
         std::string on;
         for (size_t i = 0; i < kl.size(); i++) {
             if (i) on += " AND ";
-            on += "img." + kl[i] + " = " + cast_to("c." + kl[i], type_of(kl[i]));
+            const std::string k = sqlname::QuoteIdent(kl[i]);
+            on += "img." + k + " = " + cast_to("c." + k, type_of(kl[i]));
         }
         vanished = "(SELECT c.* FROM " + net_iu + " c WHERE NOT EXISTS ("
                    "SELECT 1 FROM " + images + " img WHERE " + on + "))";
@@ -1688,11 +1687,12 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
         std::string collist, sellist;
         for (size_t i = 0; i < dcols.size(); i++) {
             if (i) { collist += ","; sellist += ","; }
-            collist += dcols[i];
+            const std::string cn = sqlname::QuoteIdent(dcols[i]);
+            collist += cn;
             // The log delivers every value as SAP-raw text; cast it to the target
             // column type for the insert (keys included, harmless for delete-only).
-            sellist += coerce("c." + dcols[i], src_type(dcols[i], keys_mode), dtypes[i]) +
-                       " AS " + dcols[i];
+            sellist += coerce("c." + cn, src_type(dcols[i], keys_mode), dtypes[i]) +
+                       " AS " + cn;
         }
         del_iu_sql = "DELETE FROM " + target + " t WHERE EXISTS (SELECT 1 FROM " + net_iu +
                      " c WHERE " + key_join("t", "c") + ")";
@@ -1744,8 +1744,9 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
                 std::string cl, sl;
                 for (size_t i = 0; i < dcols.size(); ++i) {
                     if (i) { cl += ","; sl += ","; }
-                    cl += dcols[i];
-                    sl += coerce("c." + dcols[i], src_type(dcols[i], keys_mode), dtypes[i]);
+                    const std::string cn = sqlname::QuoteIdent(dcols[i]);
+                    cl += cn;
+                    sl += coerce("c." + cn, src_type(dcols[i], keys_mode), dtypes[i]);
                 }
                 if (!cl.empty()) {
                     const std::string src = keys_mode ? upsert_src : net_iu;
@@ -1753,9 +1754,9 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
                     // actually arrive. These read c."_OP" and c."_TS" in upper
                     // case, while the shadow batch lands in DuckDB lower-cased
                     // -- which every other statement here already assumes
-                    // (net_del filters on c."_op"). A quoted identifier is
-                    // case-sensitive, so the append referenced columns that do
-                    // not exist and failed on every single apply; the failure
+                    // (net_del filters on c."_op"). The append failed on every
+                    // single apply (DuckDB itself ignores case, quoted or not);
+                    // the failure
                     // was then swallowed as "best-effort", so a log-enabled
                     // trigger target wrote nothing and reported success.
                     const std::string op_src = keys_mode ? "c.__erpl_op" : "c.\"_op\"";
@@ -1809,8 +1810,9 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
                     std::string kcl, ksl;
                     for (size_t i = 0; i < kl.size(); ++i) {
                         if (i) { kcl += ","; ksl += ","; }
-                        kcl += kl[i];
-                        ksl += cast_to("c." + kl[i], type_of(kl[i]));
+                        const std::string k = sqlname::QuoteIdent(kl[i]);
+                        kcl += k;
+                        ksl += cast_to("c." + k, type_of(kl[i]));
                     }
                     const std::string dts =
                         in_staging("_ts") ? "(try_strptime(CAST(c.\"_ts\" AS VARCHAR), "

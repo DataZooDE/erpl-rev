@@ -4,6 +4,23 @@ What changes for a system that is **already replicating**, in the order it will 
 you. If you are installing for the first time, read [`INSTALL.md`](INSTALL.md)
 instead — none of this applies to an empty system.
 
+## Columns named like an SQL word, and names with a slash
+
+Columns such as `PRIMARY`, `ORDER` or `GROUP`, and columns such as `/BIC/ZFIELD`,
+can now be replicated. SAP's unit table `T006` is an example.
+
+- Upgrade both the binary and the ABAP objects (`erpl-rev setup`). The repair
+  needs both. The order does not matter.
+- Existing targets need nothing. No reload, and column names stay as they are.
+  If you registered the keys or the change column of a target in quotes, register
+  it again: the same command, without the quotes. Otherwise its next cycle stops
+  with an error.
+- With only the ABAP side new, a full load of `T006` leaves an empty table and
+  fails at the first package. The next full load with the new binary replaces it.
+- With only the binary new, such a table fails as before.
+- In your own SQL, write these names in quotes. See
+  [`sql-console.md`](sql-console.md#column-names-that-need-quotes).
+
 ## SNAPSHOT schema changes, change log, and concurrent runs
 
 For anyone coming from 2026.9.26.1 or earlier:

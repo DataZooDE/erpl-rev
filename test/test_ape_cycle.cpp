@@ -344,3 +344,25 @@ TEST_CASE("ape_cycle: DELTA on an unknown target is refused", "[ape]") {
         CHECK_THAT(e.what(), ContainsSubstring("missing"));
     }
 }
+
+TEST_CASE("ape_cycle: DELTA with keys named like SQL words", "[ape][quoted]") {
+    const std::string fields =
+        "{\"Name\":\"ORDER\",\"Type\":\"CHAR10\",\"Kind\":\"C\",\"Length\":10,\"Decimals\":0},"
+        "{\"Name\":\"GROUP\",\"Type\":\"CHAR10\",\"Kind\":\"C\",\"Length\":10,\"Decimals\":0},"
+        "{\"Name\":\"PRIMARY\",\"Type\":\"CHAR40\",\"Kind\":\"C\",\"Length\":40,\"Decimals\":0},"
+        "{\"Name\":\"/1DH/OPERATION\",\"Type\":\"CHAR1\",\"Kind\":\"C\",\"Length\":1,\"Decimals\":0}";
+    for (const auto &keys : {std::vector<std::string>{"ORDER"},
+                             std::vector<std::string>{"ORDER", "GROUP"}}) {
+        erpl_rev::DuckDbBridge db;
+        db.Execute("CREATE TABLE t(\"order\" VARCHAR, \"group\" VARCHAR, \"primary\" VARCHAR)");
+        db.Execute("INSERT INTO t VALUES ('1','g','a'),('2','g','b')");
+        MakeDeltaState(db, "t");
+        const auto c = ApeApplyDeltaPackage(
+            db, "t", keys, Pkg(fields, "1,g,A,U\\n2,g,,D\\n3,g,c,U\\n", false), 0);
+        INFO(keys.size());
+        CHECK(c.upserted == 2);
+        CHECK(c.deleted == 1);
+        CHECK(Cell(db, "SELECT string_agg(\"primary\", ',' ORDER BY \"order\") AS p FROM t") ==
+              R"({"p":"A,c"})");
+    }
+}

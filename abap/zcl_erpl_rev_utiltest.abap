@@ -26,10 +26,10 @@ CLASS zcl_erpl_rev_utiltest IMPLEMENTATION.
     ok( cond = xsdbool( q-row_count = 1 ) what = 'query_rowcount' detail = |{ q-row_count }| ).
     ok( cond = xsdbool( q-rows CS '"answer":42' ) what = 'query_value' detail = q-rows ).
 
-    " 2) describe_table T000 -> DDL with MANDT VARCHAR + PRIMARY KEY (MANDT)
+    " 2) describe_table T000 -> DDL with "MANDT" VARCHAR + PRIMARY KEY ("MANDT")
     DATA(d) = zcl_erpl_rev_util=>describe_table( iv_tab = 'T000' iv_target = 'zt000_util' ).
-    ok( cond = xsdbool( d-ddl CS 'MANDT VARCHAR' ) what = 'ddl_mandt' detail = d-ddl ).
-    ok( cond = xsdbool( d-ddl CS 'PRIMARY KEY (MANDT' ) what = 'ddl_pk' detail = d-keys ).
+    ok( cond = xsdbool( d-ddl CS '"MANDT" VARCHAR' ) what = 'ddl_mandt' detail = d-ddl ).
+    ok( cond = xsdbool( d-ddl CS 'PRIMARY KEY ("MANDT"' ) what = 'ddl_pk' detail = d-keys ).
 
     " 3) replicate T000 1:1 -> DuckDB, then count matches SAP
     SELECT COUNT(*) FROM t000 INTO @DATA(lv_sap).

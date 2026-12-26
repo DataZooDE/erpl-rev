@@ -457,6 +457,12 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
                 iv_value      TYPE string
       RETURNING VALUE(rv)     TYPE string.
 
+    "! Column names for DuckDB SQL text: MANDT,PRIMARY -> "MANDT","PRIMARY".
+    "! Never for Open SQL, IV_KEYS or a control table: those take the plain name.
+    CLASS-METHODS quote_names
+      IMPORTING iv_names  TYPE csequence
+      RETURNING VALUE(rv) TYPE string.
+
     "! Lexicographic ">" keyset predicate so the next page resumes strictly after
     "! the last row's key tuple: (k1>v1) OR (k1=v1 AND k2>v2) OR …  Empty if no
     "! pagination keys. Used to page huge reads WITHOUT holding a DB cursor across
@@ -648,7 +654,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
                         iv_length   = CONV i( ls_f-leng )
                         iv_decimals = CONV i( ls_f-decimals ) ) ).
       APPEND ls_field TO rs-fields.
-      APPEND |{ ls_field-name } { ls_field-duckdb_type }| TO lt_cols.
+      APPEND |{ quote_names( ls_field-name ) } { ls_field-duckdb_type }| TO lt_cols.
       IF ls_field-is_key = abap_true.
         APPEND CONV string( ls_field-name ) TO lt_keys.
       ENDIF.
@@ -669,9 +675,25 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
                       FOR f IN rs-fields ( f-name ) ) sep = `, ` ).
     DATA(lv_collist) = concat_lines_of( table = lt_cols sep = `, ` ).
     DATA(lv_pk) = COND string( WHEN rs-keys IS NOT INITIAL
-                               THEN |, PRIMARY KEY ({ rs-keys })| ELSE `` ).
+                               THEN |, PRIMARY KEY ({ quote_names( rs-keys ) })| ELSE `` ).
     rs-ddl      = |CREATE TABLE IF NOT EXISTS { iv_target } ({ lv_collist }{ lv_pk });|.
     rs-ddl_nopk = |CREATE TABLE IF NOT EXISTS { iv_target } ({ lv_collist });|.
+  ENDMETHOD.
+
+  METHOD quote_names.
+    " With any of these the caller wrote DuckDB syntax: leave it as it is.
+    IF iv_names CA `"'(*.`.
+      rv = iv_names.
+      RETURN.
+    ENDIF.
+    DATA lt_names TYPE string_table.
+    SPLIT iv_names AT `,` INTO TABLE lt_names.
+    LOOP AT lt_names INTO DATA(lv_name).
+      lv_name = condense( lv_name ).
+      CHECK lv_name IS NOT INITIAL.
+      lv_name = |"{ lv_name }"|.
+      rv = COND #( WHEN rv IS INITIAL THEN lv_name ELSE |{ rv },{ lv_name }| ).
+    ENDLOOP.
   ENDMETHOD.
 
   METHOD key_in_predicate.
@@ -1182,7 +1204,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     " faster in one pass than incrementally). Skip for keyless tables or on error.
     IF iv_truncate = abap_true AND iv_build_pk = abap_true
        AND ls_desc-keys IS NOT INITIAL AND rs-error IS INITIAL.
-      DATA(ls_pk) = query( |ALTER TABLE { iv_target } ADD PRIMARY KEY ({ ls_desc-keys });| ).
+      DATA(ls_pk) = query( |ALTER TABLE { iv_target } ADD PRIMARY KEY ({ quote_names( ls_desc-keys ) });| ).
       IF ls_pk-error IS NOT INITIAL. rs-error = |add primary key: { ls_pk-error }|. ENDIF.
     ENDIF.
 
@@ -1354,7 +1376,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
         " single file (default) or a Hive-partitioned dataset directory.
         DATA(lv_opt) = `FORMAT parquet`.
         IF iv_partition_by IS NOT INITIAL.
-          lv_opt = |{ lv_opt }, PARTITION_BY ({ iv_partition_by }), OVERWRITE_OR_IGNORE 1|.
+          lv_opt = |{ lv_opt }, PARTITION_BY ({ quote_names( iv_partition_by ) }), OVERWRITE_OR_IGNORE 1|.
         ENDIF.
         lv_sql = |COPY (SELECT * FROM { iv_source }) TO '{ iv_dest }' ({ lv_opt });|.
       WHEN 'TABLE'.
@@ -1420,7 +1442,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
         WHEN OTHERS.            lo_el = cl_abap_elemdescr=>get_string( ). lv_duck = 'VARCHAR'.   " C/N/8/string
       ENDCASE.
       APPEND VALUE #( name = lv_cn type = lo_el ) TO lt_comp.
-      APPEND |{ lv_cn } { lv_duck }| TO lt_cols.
+      APPEND |{ quote_names( lv_cn ) } { lv_duck }| TO lt_cols.
     ENDLOOP.
     IF lt_comp IS INITIAL. rs-error = 'native source has no columns'. RETURN. ENDIF.
 
@@ -1798,7 +1820,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
 
     " --- build the key once --------------------------------------------------
     IF ld-keys IS NOT INITIAL.
-      DATA(lp) = query( |ALTER TABLE { iv_target } ADD PRIMARY KEY ({ ld-keys })| ).
+      DATA(lp) = query( |ALTER TABLE { iv_target } ADD PRIMARY KEY ({ quote_names( ld-keys ) })| ).
       IF lp-error IS NOT INITIAL. rs-error = lp-error. RETURN. ENDIF.
     ENDIF.
 

@@ -7,6 +7,15 @@ to with one SQL statement — parquet on object storage, DuckLake, Iceberg, or a
 The target is a normal DuckDB table, so none of this is erpl-rev-specific: if you know
 how to do it in DuckDB, it works here.
 
+## Names
+
+Give partition columns as plain names, separated by commas: `gjahr,primary`. A
+list with quotes, brackets, a dot or `*` in it goes to DuckDB exactly as you
+wrote it, so quote every name in it that needs quotes.
+
+A table with a slash in its name, such as `/BIC/AXYZ00`, needs a target name
+without a slash.
+
 ## Push to MotherDuck (DuckDB's cloud)
 
 [MotherDuck](https://motherduck.com) is just another DuckDB-attachable catalog, so

@@ -221,3 +221,14 @@ TEST_CASE("StreamEncoder is byte-identical to Encode", "[sxml][encode][stream]")
     one.rows = {{"7"}};
     REQUIRE(Hex(via_stream(one)) == Hex(Encode("DATA", one)));
 }
+
+TEST_CASE("Decode: the kernel's spelling of slash names is read back", "[sxml][decode][quoted]") {
+    // CALL TRANSFORMATION writes '/' as "_-" and any other character an element
+    // name cannot hold (a leading digit too) as "_--" plus its hex code.
+    Table in;
+    in.columns = {"_-BIC_-ZF", "_--30MATERIAL", "A__B", "_X", "A_", "X-MLDATA", "x-ml_-A"};
+    in.rows = {{"1", "2", "3", "4", "5", "6", "7"}};
+    const Table t = erpl_rev::sxml::Decode(erpl_rev::sxml::Encode("DATA", in));
+    CHECK(t.columns == std::vector<std::string>{"/BIC/ZF", "0MATERIAL", "A__B", "_X", "A_", "XMLDATA", "xml/A"});
+    CHECK(t.rows == in.rows);
+}

@@ -36,6 +36,9 @@ DiffResult Diff(const Schema &ddic, const Schema &target);
 // nobody chose.
 std::vector<std::string> AlterPlan(const DiffResult &d, const std::string &target);
 
+// One added column. The drift check in rfc_handlers builds the same text.
+std::string AddColumnSql(const std::string &target, const Field &f);
+
 // A human-readable account for the operator who has to decide.
 std::string Explain(const DiffResult &d);
 

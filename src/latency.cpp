@@ -4,6 +4,7 @@
 #include <cstdio>
 
 #include "cycle.hpp"
+#include "sql_name.hpp"
 
 namespace erpl_rev {
 
@@ -57,7 +58,7 @@ LatencyStats GetLatencyStats(duckdb::Connection &con, const std::string &target,
             std::string cur;
             for (char c : keys + ",") {
                 if (c == ',') {
-                    if (!cur.empty()) group_cols += ", " + cur;
+                    if (!cur.empty()) group_cols += ", " + sqlname::QuoteIdent(cur);
                     cur.clear();
                 } else if (!std::isspace(static_cast<unsigned char>(c))) {
                     cur += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));

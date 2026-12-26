@@ -198,3 +198,19 @@ TEST_CASE("latency: a window restricts the sample to recent changes", "[latency]
     CHECK(recent.samples == 1);
     CHECK(recent.max < 5.0);
 }
+
+TEST_CASE("latency: a key named like an SQL word still has samples", "[latency][quoted]") {
+    duckdb::DuckDB db(nullptr);
+    duckdb::Connection con(db);
+    schema::Migrate(con, "test");
+    Exec(con, "INSERT INTO _erpl_rev_delta_state "
+              "(target, method, source_from, keys, chg_col, wm_kind, cadence, status) VALUES "
+              "('t','WATERMARK','T','ORDER,/BIC/ZF','CHANGED_AT','NUMTS','manual','IDLE')");
+    const auto log = cycle::ChangeLogName("t");
+    Exec(con, "CREATE TABLE " + log + "(\"order\" BIGINT, \"/bic/zf\" BIGINT, _seq BIGINT, "
+              "_op VARCHAR, _run_id BIGINT, _commit_ts TIMESTAMPTZ, _applied_at TIMESTAMPTZ)");
+    Exec(con, "INSERT INTO " + log + " SELECT i, i, i, 'U', 1, TIMESTAMPTZ '2026-09-05 12:00:00', "
+              "TIMESTAMPTZ '2026-09-05 12:00:02' FROM range(2) r(i)");
+
+    CHECK(GetLatencyStats(con, "t").samples == 2);
+}

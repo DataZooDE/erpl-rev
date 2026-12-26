@@ -63,8 +63,8 @@ struct State {
 
 State LoadState(duckdb::Connection &con, const std::string &target) {
     auto r = con.Query(
-        "SELECT method, source_from, keys, coalesce(chg_col,''), coalesce(wm_kind,'NUMTS'), "
-        "coalesce(wm_value,''), coalesce(safety_secs,120), coalesce(time_col,''), "
+        "SELECT method, source_from, keys, trim(coalesce(chg_col,'')), coalesce(wm_kind,'NUMTS'), "
+        "coalesce(wm_value,''), coalesce(safety_secs,120), trim(coalesce(time_col,'')), "
         "coalesce(safety_units,0), coalesce(log_enabled,false), "
         "coalesce(allow_empty_reload,false), "
         "coalesce(max_cycle_secs,3600) "
@@ -138,7 +138,7 @@ void EnsureChangeLog(duckdb::Connection &con, const std::string &target,
                                               "WHERE lower(table_name)=" + Lit(Lower(target)) +
                                                   " AND lower(column_name)=" + Lit(c));
                 if (!type.empty())
-                    Exec(con, "ALTER TABLE " + log + " ADD COLUMN " + c + " " + type,
+                    Exec(con, "ALTER TABLE " + log + " ADD COLUMN " + sqlname::QuoteIdent(c) + " " + type,
                          "widen change log");
             }
         }
@@ -438,7 +438,8 @@ MergeShape DeriveMergeShape(duckdb::Connection &con, const std::string &target,
     // nearly always a modelling mistake, but it must not corrupt the target.
     for (size_t i = 0; i < m.keys.size(); ++i) {
         if (i) m.key_join += " AND ";
-        m.key_join += "t." + m.keys[i] + " IS NOT DISTINCT FROM s." + m.keys[i];
+        const auto k = sqlname::QuoteIdent(m.keys[i]);
+        m.key_join += "t." + k + " IS NOT DISTINCT FROM s." + k;
     }
 
     // A first-ever cycle has no target yet: the delta engine is documented as
@@ -482,15 +483,16 @@ MergeShape DeriveMergeShape(duckdb::Connection &con, const std::string &target,
 
     for (size_t i = 0; i < m.cols.size(); ++i) {
         if (i) { m.collist += ","; m.sellist += ","; }
-        m.collist += m.cols[i];
-        m.sellist += "s." + m.cols[i];
+        const auto cn = sqlname::QuoteIdent(m.cols[i]);
+        m.collist += cn;
+        m.sellist += "s." + cn;
         if (!m.tsellist.empty()) m.tsellist += ",";
-        m.tsellist += "t." + m.cols[i];
+        m.tsellist += "t." + cn;
         bool is_key = false;
         for (const auto &k : m.keys) if (k == m.cols[i]) is_key = true;
         if (!is_key) {
             if (!m.setlist.empty()) m.setlist += ",";
-            m.setlist += m.cols[i] + " = s." + m.cols[i];
+            m.setlist += cn + " = s." + cn;
         }
     }
 
@@ -564,7 +566,8 @@ WatermarkDecision DecideWatermark(duckdb::Connection &con, const State &st,
             if (spec.kind == wm::WmKind::Int) {
                 std::string staged_max;
                 if (have_stage && !st.chg_col.empty())
-                    staged_max = Scalar(con, "SELECT max(" + Lower(st.chg_col) + ") FROM " + stage);
+                    staged_max = Scalar(con, "SELECT max(" + sqlname::QuoteIdent(Lower(st.chg_col)) +
+                                             ") FROM " + stage);
                 new_wm = wm::CeilingFromStagedMax(spec, staged_max);
                 // Never backwards. The overlap re-reads rows BELOW the stored
                 // watermark on purpose, so a quiet cycle can stage only those --
@@ -629,7 +632,7 @@ std::string CommitTsExpr(const State &st, long long skew) {
     // know and must not guess; the UTC kinds need no correction.
     const std::string skew_add =
         skew == 0 ? "" : " + INTERVAL '" + std::to_string(skew) + "' SECOND";
-    const auto col = Lower(st.chg_col);
+    const auto col = sqlname::QuoteIdent(Lower(st.chg_col));
     std::string commit_ts = "NULL";
     if (!st.chg_col.empty() &&
         (st.wm_kind == "NUMTS" || st.wm_kind == "TIMESTAMPL" || st.wm_kind.empty())) {
@@ -660,7 +663,7 @@ std::string CommitTsExpr(const State &st, long long skew) {
         // SAP-to-server offset makes it independent of where either
         // machine happens to be.
         commit_ts = "((try_strptime(strftime(s." + col + ", '%Y%m%d') || "
-                    "replace(substr(CAST(s." + Lower(st.time_col) +
+                    "replace(substr(CAST(s." + sqlname::QuoteIdent(Lower(st.time_col)) +
                     " AS VARCHAR), 1, 8), ':', ''), '%Y%m%d%H%M%S') "
                     "AT TIME ZONE 'UTC')" + skew_add + ")";
     } else if (!st.chg_col.empty() && st.wm_kind == "DATE") {
@@ -769,8 +772,7 @@ CommitResult Commit(duckdb::Connection &con, const std::string &target, long lon
     // built best-effort and silently skipped when it cannot be. One grouped
     // scan of the stage, which is the small side.
     if (have_stage && !keys.empty()) {
-        std::string kl;
-        for (size_t i = 0; i < keys.size(); ++i) { if (i) kl += ","; kl += keys[i]; }
+        const std::string kl = sqlname::QuoteList(keys);
         // __erpl_dupes, not `n`: a key column actually named `n` made ORDER BY
         // ambiguous against the alias. And a probe that ERRORS is not a pass --
         // it means the stage does not have the shape the registration claims,
@@ -843,8 +845,7 @@ CommitResult Commit(duckdb::Connection &con, const std::string &target, long lon
         if (have_stage && !have_target) {
             Exec(con, "CREATE TABLE " + target + " AS SELECT * FROM " + stage, "create target");
             if (!keys.empty()) {
-                std::string kl;
-                for (size_t i = 0; i < keys.size(); ++i) { if (i) kl += ","; kl += keys[i]; }
+                const std::string kl = sqlname::QuoteList(keys);
                 // Best-effort: a source whose "keys" are not unique in the staged
                 // slice should still replicate rather than fail the cycle.
                 con.Query("ALTER TABLE " + target + " ADD PRIMARY KEY (" + kl + ")");
@@ -919,7 +920,8 @@ CommitResult Commit(duckdb::Connection &con, const std::string &target, long lon
             std::string left_on;
             for (size_t i = 0; i < keys.size(); ++i) {
                 if (i) left_on += " AND ";
-                left_on += "t." + keys[i] + " IS NOT DISTINCT FROM s." + keys[i];
+                const auto k = sqlname::QuoteIdent(keys[i]);
+                left_on += "t." + k + " IS NOT DISTINCT FROM s." + k;
             }
             // The source's change time, parsed from the change column. SAP writes
             // timestamps as YYYYMMDDHHMMSS(.fffffff), which is not a format any

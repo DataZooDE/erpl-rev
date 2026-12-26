@@ -876,8 +876,7 @@ extern "C" RFC_RC SAP_API ZPlanImpl(RFC_CONNECTION_HANDLE,
                 for (const auto &f : d.added) {
                     for (const auto &orig : ddic)
                         if (orig.name == f.name) {
-                            auto r = con.Query("ALTER TABLE " + target + " ADD COLUMN " +
-                                               f.name + " " + drift::DuckType(orig));
+                            auto r = con.Query(drift::AddColumnSql(target, orig));
                             if (!r->HasError()) alters += (alters.empty() ? "" : ",") +
                                                           json::QuoteString(f.name);
                         }

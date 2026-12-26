@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "cdc_dialect.hpp"
+#include "duckdb_bridge.hpp"
 
 #include <string>
 
@@ -234,7 +235,7 @@ TEST_CASE("cdc_dialect: KEYS_IUD emits the net-key query, other modes do not",
     const auto k = d.Plan(s);
     REQUIRE_FALSE(k.netkeys_sql.empty());
     CHECK(k.netkeys_sql.find("row_number()") != std::string::npos);
-    CHECK(k.netkeys_sql.find("mandt,carrid") != std::string::npos);
+    CHECK(k.netkeys_sql.find("\"mandt\",\"carrid\"") != std::string::npos);
     // Only net inserts and updates -- a net delete has nothing to re-read.
     CHECK(k.netkeys_sql.find("('i','u')") != std::string::npos);
 
@@ -318,4 +319,26 @@ TEST_CASE("cdc_dialect: a binary KEY column is covered in every mode", "[cdc][ke
         CHECK(Contains(ddl, "\"GUID\" VARBINARY"));
         CHECK(Contains(p.read_from, "BINTOHEX(\"GUID\")"));
     }
+}
+
+TEST_CASE("cdc_dialect: the net-key query runs in DuckDB for keys named like SQL words",
+          "[cdc][keys][quoted]") {
+    HanaDialect d;
+    CdcSpec s;
+    s.source = "ZAWKWARD";
+    s.keys = {"ORDER", "/BIC/ZF"};
+    s.columns = {"ORDER", "/BIC/ZF", "PRIMARY"};
+    s.mode = CdcMode::KeysIud;
+    const auto p = d.Plan(s);
+
+    auto sql = p.netkeys_sql;
+    sql.replace(sql.find("%STG%"), 5, "stg");
+
+    erpl_rev::DuckDbBridge db;
+    db.Execute("CREATE TABLE stg(\"order\" VARCHAR, \"/bic/zf\" VARCHAR, \"" + p.op_col +
+               "\" VARCHAR, \"" + p.seq_col + "\" BIGINT)");
+    db.Execute("INSERT INTO stg VALUES ('1','a','I',1),('1','a','U',2),('2','b','D',3)");
+    const auto r = db.Query(sql);
+    REQUIRE(r.rows.size() == 1);
+    CHECK(r.rows[0] == R"({"order":"1","/bic/zf":"a"})");
 }
