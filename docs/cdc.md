@@ -121,9 +121,13 @@ A database copied from another server still names that server's triggers: run
 `cdc provision` again. To tear a target down in ABAP, choose the server first:
 
 ```abap
-zcl_erpl_rev_util=>use_destination( 'ERPL_REV_QA' ).
-zcl_erpl_rev_cdc=>teardown( 'cdc_wm' ).
+DATA(lv_error) = zcl_erpl_rev_util=>use_destination( 'ERPL_REV_QA' ).
+IF lv_error IS INITIAL.
+  lv_error = zcl_erpl_rev_cdc=>teardown( 'cdc_wm' ).
+ENDIF.
 ```
+
+Look at `lv_error`: empty means the triggers are gone.
 
 ## Letting the daemon drive it
 

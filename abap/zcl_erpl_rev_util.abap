@@ -9,6 +9,7 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
     CLASS-DATA gv_dest TYPE rfcdest VALUE 'ERPL_REV' READ-ONLY.
 
     "! Choose the server. Empty means ERPL_REV. Returns '' or why it cannot be.
+    "! After an error every later call of this session fails.
     CLASS-METHODS use_destination
       IMPORTING iv_dest         TYPE csequence
       RETURNING VALUE(rv_error) TYPE string.
@@ -567,6 +568,9 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     IF lv_d IS INITIAL.
       lv_d = c_dest.
     ENDIF.
+    " A name that can never exist. A caller who does not look at the error must
+    " not go on at the server that was chosen before.
+    gv_dest = 'ERPL_REV_?'.
     IF lv_d <> c_dest.
       IF lv_d NP 'ERPL_REV_*' OR strlen( lv_d ) > 25 OR lv_d CS '__' OR lv_d CP '*_'
           OR lv_d CN 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_'.
@@ -575,6 +579,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
                    |without __ and not ending in _)|.
         RETURN.
       ENDIF.
+      gv_dest = lv_d.
       DATA lv_dest TYPE rfcdes-rfcdest.
       lv_dest = lv_d.
       SELECT SINGLE rfcdest FROM rfcdes

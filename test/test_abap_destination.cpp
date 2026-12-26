@@ -157,3 +157,11 @@ TEST_CASE("abap: a destination is ERPL_REV or ERPL_REV_<something>", "[destinati
     CHECK(Has(Method("ZCL_ERPL_REV_DELTA", "ape_sub_name"),
               "|{ rv }__{ substring_after( val = lv_dest sub = `ERPL_REV_` ) }|"));
 }
+
+TEST_CASE("abap: after a refused destination the session has no server", "[destination][abap]") {
+    const std::string use = Method("ZCL_ERPL_REV_UTIL", "use_destination");
+    const auto set = use.find("gv_dest = 'ERPL_REV_?'.");
+    REQUIRE(set != std::string::npos);
+    CHECK(set == use.find("gv_dest = "));
+    CHECK(set < use.find("rv_error ="));
+}
