@@ -171,4 +171,14 @@ TEST_CASE("program: a bad destination stops every command", "[program]") {
     CHECK_FALSE(fs::exists(h.dir / "out"));
     CHECK(h.Program({"abap", "export", "out", "--destination", "erpl_rev_qa"}).code == 0);
 }
+TEST_CASE("program: a printed follow-up command names ERPL_REV too", "[program]") {
+    Home h;
+    const auto file = h.File("f.duckdb", "ERPL_REV");
+    const Run r = h.Program({"cdc", "status", "--target", "t", "--queue-only", "--db", file,
+                             "--destination", "ERPL_REV"},
+                            "ERPL_REV_DESTINATION=ERPL_REV_QA");
+    INFO(r.out);
+    CHECK(r.code == 3);
+    CHECK_THAT(r.out, ContainsSubstring("erpl-rev sql --destination ERPL_REV \"SELECT"));
+}
 #endif

@@ -57,8 +57,8 @@ void PrintHelp();
 // o.destination and returns 0, or says why not and returns the exit code.
 int UseServer(Options &o);
 
-// The start of a `sql` command printed for the person to type next: it names the
-// server when that is not ERPL_REV.
+// The start of a `sql` command printed for the person to type next: it always
+// names the server, so that a variable in that shell cannot pick another one.
 std::string SqlCommand(const Options &o);
 
 // Exit codes: 0 verified success, 1 verified failure, 2 misuse, 3 unknown.

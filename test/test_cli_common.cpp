@@ -635,9 +635,10 @@ TEST_CASE("destination: each server has its own default file", "[cli][destinatio
 
 TEST_CASE("destination: a printed follow-up command names the server", "[cli][destination]") {
     erpl_rev::cmd::Options o;
-    CHECK(erpl_rev::cmd::SqlCommand(o) == "erpl-rev sql");
+    // ERPL_REV too: the shell that gets the command may name another server.
+    CHECK(erpl_rev::cmd::SqlCommand(o) == "erpl-rev sql --destination ERPL_REV");
     o.destination = "ERPL_REV";
-    CHECK(erpl_rev::cmd::SqlCommand(o) == "erpl-rev sql");
+    CHECK(erpl_rev::cmd::SqlCommand(o) == "erpl-rev sql --destination ERPL_REV");
     o.destination = "ERPL_REV_QA";
     CHECK(erpl_rev::cmd::SqlCommand(o) == "erpl-rev sql --destination ERPL_REV_QA");
     // No command in the source writes `erpl-rev sql "SELECT` by itself.
