@@ -604,6 +604,14 @@ void DuckDbBridge::Execute(const std::string &sql) {
 
 std::string DuckDbBridge::StartQuack(const std::string &listen, bool allow_other_host,
                                     const std::string &token) {
+    // quack_serve's token generator calls DatabaseInstance::GetEncryptionUtil(false),
+    // which autoloads httpfs. Install and load httpfs in the host before entering
+    // quack.duckdb_extension so a missing httpfs cannot throw from
+    // InstallExternalExtension across the static-libgcc / dynamic-libstdc++
+    // boundary (SIGABRT on Linux) or raise InvalidConfigurationException on Windows.
+    Execute("INSTALL httpfs");
+    Execute("LOAD httpfs");
+
     // The quack extension is not bundled — pull it from the configured
     // extension repository (idempotent if already cached) and load it.
     Execute("INSTALL quack");

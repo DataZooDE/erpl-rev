@@ -373,6 +373,10 @@ target_compile_definitions(erpl_rev_core PUBLIC
 target_link_libraries(erpl_rev_core PUBLIC
   posthog_telemetry datazoo_banner OpenSSL::Crypto ZLIB::ZLIB
   ftxui::screen ftxui::dom ftxui::component)
+if(APPLE)
+  # DuckDB v2.0.1's bundled httplib loads macOS system certs via Security.framework.
+  target_link_libraries(erpl_rev_core PUBLIC "-framework Security")
+endif()
 set_target_properties(erpl_rev_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # --- Server ------------------------------------------------------------------
