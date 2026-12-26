@@ -186,10 +186,13 @@ std::string UnknownFlag(const std::vector<std::string> &args, const std::string 
 
 namespace {
 
+// --dry-run and --print-abap show and change nothing.
+bool Preview(const Options &o) { return o.dry_run || o.print_abap; }
+
 // Ask before changing anything, exactly as setup does. --non-interactive means
 // "do not prompt me", never "yes".
 int ConsentGate(const Options &o, const std::string &what) {
-    if (o.assume_yes) return 0;
+    if (o.assume_yes || Preview(o)) return 0;
     // Also for ERPL_REV: the person may have meant another server.
     const std::string at = " (server " + o.destination + ")";
     if (cli::IsTty() && !o.non_interactive) {
@@ -344,6 +347,12 @@ adt::Result RunDriver(const Options &o) {
 // because "queued, the job will pick it up within a minute" is a different
 // answer from "done" and should not be dressed up as one.
 int RunViaDriver(Options &o, const std::string &verb, const std::string &params) {
+    // Here for every verb that has no preview of its own.
+    if (Preview(o)) {
+        std::printf("Would queue the command %s %s for server %s. Nothing was changed.\n",
+                    verb.c_str(), params.c_str(), o.destination.c_str());
+        return 0;
+    }
     std::string why;
     const long long id = QueueCommand(o, verb, params, why);
     if (id == 0) {

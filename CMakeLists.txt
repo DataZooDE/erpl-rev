@@ -460,6 +460,7 @@ if(TRUE)  # tests always build; DuckDB is in-tree
     test/test_table_render.cpp
     test/test_sap_setup.cpp
     test/test_cmd_abap.cpp
+    test/test_cli_program.cpp
     test/test_tunnel.cpp
     test/bench_ingest.cpp
     test/bench_cycle.cpp
@@ -477,7 +478,9 @@ if(TRUE)  # tests always build; DuckDB is in-tree
   target_compile_definitions(erpl_rev_tests PRIVATE
     ERPL_REV_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data"
     ERPL_REV_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures"
-    ERPL_REV_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    ERPL_REV_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    ERPL_REV_PROGRAM="$<TARGET_FILE:erpl_rev_server>")
+  add_dependencies(erpl_rev_tests erpl_rev_server)
   target_link_libraries(erpl_rev_tests PRIVATE
     erpl_rev_core ${DUCKDB_LIB} Threads::Threads Catch2::Catch2WithMain
     posthog_telemetry datazoo_banner OpenSSL::Crypto ZLIB::ZLIB)
