@@ -18,8 +18,8 @@ void Exec(duckdb::Connection &con, const std::string &sql, const char *what) {
 std::string Scalar(duckdb::Connection &con, const std::string &sql) {
     auto r = con.Query(sql);
     if (r->HasError()) throw std::runtime_error("publish: query failed: " + r->GetError());
-    if (r->RowCount() == 0 || r->GetValue(0, 0).IsNull()) return "";
-    return r->GetValue(0, 0).ToString();
+    if (r->RowCount() == 0 || r->Collection().GetRows().GetValue(0, 0).IsNull()) return "";
+    return r->Collection().GetRows().GetValue(0, 0).ToString();
 }
 
 std::string Lit(const std::string &v) {
@@ -92,10 +92,10 @@ AdvanceResult Advance(duckdb::Connection &con, const std::string &name) {
     if (r->HasError()) throw std::runtime_error("publish: subscription read failed: " + r->GetError());
     if (r->RowCount() == 0) throw std::runtime_error("publish: no subscription named " + name);
 
-    const std::string target = r->GetValue(0, 0).ToString();
-    const std::string spec = r->GetValue(1, 0).ToString();
-    const long long offset = r->GetValue(2, 0).GetValue<int64_t>();
-    const std::string dedup = r->GetValue(3, 0).ToString();
+    const std::string target = r->Collection().GetRows().GetValue(0, 0).ToString();
+    const std::string spec = r->Collection().GetRows().GetValue(1, 0).ToString();
+    const long long offset = r->Collection().GetRows().GetValue(2, 0).GetValue<int64_t>();
+    const std::string dedup = r->Collection().GetRows().GetValue(3, 0).ToString();
 
     const std::string log = cycle::ChangeLogName(target);
     if (Scalar(con, "SELECT count(*) FROM duckdb_tables() WHERE table_name=" + Lit(log)) != "1")
@@ -122,7 +122,7 @@ AdvanceResult Advance(duckdb::Connection &con, const std::string &name) {
         if (tc->HasError()) throw std::runtime_error("publish: target describe failed");
         for (duckdb::idx_t c = 0; c < tc->ColumnCount(); ++c) {
             if (!cols.empty()) cols += ",";
-            cols += tc->names[c];
+            cols += tc->ColumnName(c).GetIdentifierName();
         }
     }
     const std::string projected = "(SELECT " + cols + " FROM " + src + ")";

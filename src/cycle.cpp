@@ -19,8 +19,8 @@ void Exec(duckdb::Connection &con, const std::string &sql, const char *what) {
 std::string Scalar(duckdb::Connection &con, const std::string &sql) {
     auto r = con.Query(sql);
     if (r->HasError()) throw std::runtime_error("cycle: query failed: " + r->GetError());
-    if (r->RowCount() == 0 || r->GetValue(0, 0).IsNull()) return "";
-    return r->GetValue(0, 0).ToString();
+    if (r->RowCount() == 0 || r->Collection().GetRows().GetValue(0, 0).IsNull()) return "";
+    return r->Collection().GetRows().GetValue(0, 0).ToString();
 }
 
 std::string Lit(const std::string &v) {
@@ -72,18 +72,18 @@ State LoadState(duckdb::Connection &con, const std::string &target) {
     if (r->HasError()) throw std::runtime_error("cycle: state read failed: " + r->GetError());
     if (r->RowCount() == 0) throw std::runtime_error("cycle: no delta registration for " + target);
     State s;
-    s.method = r->GetValue(0, 0).ToString();
-    s.source_from = r->GetValue(1, 0).ToString();
-    s.keys = r->GetValue(2, 0).ToString();
-    s.chg_col = r->GetValue(3, 0).ToString();
-    s.wm_kind = r->GetValue(4, 0).ToString();
-    s.wm_value = r->GetValue(5, 0).ToString();
-    s.safety_secs = r->GetValue(6, 0).GetValue<int64_t>();
-    s.time_col = r->GetValue(7, 0).ToString();
-    s.safety_units = r->GetValue(8, 0).GetValue<int64_t>();
-    s.log_enabled = r->GetValue(9, 0).GetValue<bool>();
-    s.allow_empty_reload = r->GetValue(10, 0).GetValue<bool>();
-    s.max_cycle_secs = r->GetValue(11, 0).GetValue<int64_t>();
+    s.method = r->Collection().GetRows().GetValue(0, 0).ToString();
+    s.source_from = r->Collection().GetRows().GetValue(1, 0).ToString();
+    s.keys = r->Collection().GetRows().GetValue(2, 0).ToString();
+    s.chg_col = r->Collection().GetRows().GetValue(3, 0).ToString();
+    s.wm_kind = r->Collection().GetRows().GetValue(4, 0).ToString();
+    s.wm_value = r->Collection().GetRows().GetValue(5, 0).ToString();
+    s.safety_secs = r->Collection().GetRows().GetValue(6, 0).GetValue<int64_t>();
+    s.time_col = r->Collection().GetRows().GetValue(7, 0).ToString();
+    s.safety_units = r->Collection().GetRows().GetValue(8, 0).GetValue<int64_t>();
+    s.log_enabled = r->Collection().GetRows().GetValue(9, 0).GetValue<bool>();
+    s.allow_empty_reload = r->Collection().GetRows().GetValue(10, 0).GetValue<bool>();
+    s.max_cycle_secs = r->Collection().GetRows().GetValue(11, 0).GetValue<int64_t>();
     return s;
 }
 
@@ -176,7 +176,7 @@ void FinishCycleFenced(duckdb::Connection &con, const std::string &target,
     // DuckDB reports the affected count as the single result value. Zero means
     // the WHERE did not match -- somebody else owns the target now.
     const auto changed =
-        up->RowCount() > 0 && !up->GetValue(0, 0).IsNull() ? up->GetValue(0, 0).GetValue<int64_t>()
+        up->RowCount() > 0 && !up->Collection().GetRows().GetValue(0, 0).IsNull() ? up->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>()
                                                            : 0;
     if (changed == 0)
         throw std::runtime_error("cycle: run " + std::to_string(run_id) + " lost ownership of " +
@@ -341,7 +341,7 @@ BeginResult Begin(duckdb::Connection &con, const std::string &target, LoadType l
                  "WHERE status='RUNNING' AND target=" + Lit(target) + ")");
              if (!r->HasError())
                  for (size_t i = 0; i < r->RowCount(); ++i)
-                     v.push_back(r->GetValue(0, i).ToString());
+                     v.push_back(r->Collection().GetRows().GetValue(0, i).ToString());
              return v;
          }())
         Exec(con, "DROP TABLE IF EXISTS " + orphan, "drop orphan stage");
@@ -377,8 +377,8 @@ BeginResult Begin(duckdb::Connection &con, const std::string &target, LoadType l
             std::to_string(st.max_cycle_secs > 0 ? st.max_cycle_secs : 3600) + "' SECOND)");
         if (claim->HasError())
             throw std::runtime_error("cycle: claim failed: " + claim->GetError());
-        const auto got = claim->RowCount() > 0 && !claim->GetValue(0, 0).IsNull()
-                             ? claim->GetValue(0, 0).GetValue<int64_t>()
+        const auto got = claim->RowCount() > 0 && !claim->Collection().GetRows().GetValue(0, 0).IsNull()
+                             ? claim->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>()
                              : 0;
         if (got == 0) {
             // Undo what this run already recorded, so a refused Begin leaves no
@@ -464,16 +464,16 @@ MergeShape DeriveMergeShape(duckdb::Connection &con, const std::string &target,
             // its columns are the stage's. Describing a table that does not
             // exist yet is not an error condition, it is the normal first run.
             for (duckdb::idx_t c = 0; c < sc->ColumnCount(); ++c)
-                m.cols.push_back(Lower(sc->names[c]));
+                m.cols.push_back(Lower(sc->ColumnName(c).GetIdentifierName()));
         } else {
             auto tc = con.Query("SELECT * FROM " + target + " LIMIT 0");
             if (tc->HasError())
                 throw std::runtime_error("cycle: target describe failed: " + tc->GetError());
             std::vector<std::string> sset;
             for (duckdb::idx_t c = 0; c < sc->ColumnCount(); ++c)
-                sset.push_back(Lower(sc->names[c]));
+                sset.push_back(Lower(sc->ColumnName(c).GetIdentifierName()));
             for (duckdb::idx_t c = 0; c < tc->ColumnCount(); ++c) {
-                const auto n = Lower(tc->names[c]);
+                const auto n = Lower(tc->ColumnName(c).GetIdentifierName());
                 for (const auto &s : sset)
                     if (s == n) { m.cols.push_back(n); break; }
             }
@@ -552,10 +552,10 @@ WatermarkDecision DecideWatermark(duckdb::Connection &con, const State &st,
         // told succeeded.
         auto rt = con.Query("SELECT load_type FROM _erpl_rev_run_stats WHERE run_id=" +
                             std::to_string(run_id));
-        if (rt->HasError() || rt->RowCount() == 0 || rt->GetValue(0, 0).IsNull())
+        if (rt->HasError() || rt->RowCount() == 0 || rt->Collection().GetRows().GetValue(0, 0).IsNull())
             throw std::runtime_error("cycle: run " + std::to_string(run_id) +
                                      " has no recorded load type; it was not opened by Begin()");
-        const std::string lt = rt->GetValue(0, 0).ToString();
+        const std::string lt = rt->Collection().GetRows().GetValue(0, 0).ToString();
         run_load_type = lt;
         const auto plan = PlanLoad(ParseLoadType(lt));
         load_plan = plan;
@@ -734,8 +734,8 @@ CommitResult Commit(duckdb::Connection &con, const std::string &target, long lon
             " s WHERE NOT EXISTS (SELECT 1 FROM " + target + " t WHERE " + key_join +
             ")) AS ins");
         if (cr->HasError()) throw std::runtime_error("cycle: count failed: " + cr->GetError());
-        res.upd = cr->GetValue(0, 0).GetValue<int64_t>();
-        res.ins = cr->GetValue(1, 0).GetValue<int64_t>();
+        res.upd = cr->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>();
+        res.ins = cr->Collection().GetRows().GetValue(1, 0).GetValue<int64_t>();
     } else if (will_create) {
         // Everything a target's first cycle brings is new, by definition.
         res.ins = std::stoll(Scalar(con, "SELECT count(*) FROM " + stage));
@@ -786,7 +786,7 @@ CommitResult Commit(duckdb::Connection &con, const std::string &target, long lon
             std::string key_text;
             for (duckdb::idx_t c = 0; c + 1 < d->ColumnCount(); ++c) {
                 if (c) key_text += ",";
-                key_text += d->GetValue(c, 0).ToString();
+                key_text += d->Collection().GetRows().GetValue(c, 0).ToString();
             }
             // No delta_state write here: this throw is inside the try, and the
             // catch below owns the target's status. Setting IDLE first was dead
@@ -795,7 +795,7 @@ CommitResult Commit(duckdb::Connection &con, const std::string &target, long lon
                       "'duplicate key in staged data' WHERE run_id=" + std::to_string(run_id));
             throw std::runtime_error(
                 "cycle: the staged data for " + target + " has a duplicate key (" + key_text +
-                " appears " + d->GetValue(d->ColumnCount() - 1, 0).ToString() +
+                " appears " + d->Collection().GetRows().GetValue(d->ColumnCount() - 1, 0).ToString() +
                 " times); the registered keys do not identify a row at the source");
         }
     }

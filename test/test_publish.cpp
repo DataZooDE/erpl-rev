@@ -25,8 +25,8 @@ namespace {
 std::string Scalar(duckdb::Connection &con, const std::string &sql) {
     auto r = con.Query(sql);
     REQUIRE_FALSE(r->HasError());
-    if (r->RowCount() == 0 || r->GetValue(0, 0).IsNull()) return "";
-    return r->GetValue(0, 0).ToString();
+    if (r->RowCount() == 0 || r->Collection().GetRows().GetValue(0, 0).IsNull()) return "";
+    return r->Collection().GetRows().GetValue(0, 0).ToString();
 }
 void Exec(duckdb::Connection &con, const std::string &sql) {
     auto r = con.Query(sql);

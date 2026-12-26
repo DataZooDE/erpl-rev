@@ -643,18 +643,18 @@ std::string PlanTickJson(duckdb::Connection &con) {
     if (tr->HasError()) throw std::runtime_error("plan: state read failed: " + tr->GetError());
     for (size_t i = 0; i < tr->RowCount(); ++i) {
         plan::TargetRow t;
-        t.target = tr->GetValue(0, i).ToString();
-        t.method = tr->GetValue(1, i).ToString();
-        t.cadence = tr->GetValue(2, i).ToString();
-        t.status = tr->GetValue(3, i).ToString();
-        t.load_type_default = tr->GetValue(4, i).ToString();
-        t.one_shot_spent = tr->GetValue(5, i).GetValue<bool>();
-        t.last_run_epoch = tr->GetValue(6, i).GetValue<double>();
-        t.lease_epoch = tr->GetValue(7, i).GetValue<double>();
-        t.parked_until_epoch = tr->GetValue(8, i).GetValue<double>();
-        t.fail_count = static_cast<int>(tr->GetValue(9, i).GetValue<int64_t>());
-        t.max_cycle_secs = static_cast<int>(tr->GetValue(10, i).GetValue<int64_t>());
-        t.last_rows = tr->GetValue(11, i).GetValue<int64_t>();
+        t.target = tr->Collection().GetRows().GetValue(0, i).ToString();
+        t.method = tr->Collection().GetRows().GetValue(1, i).ToString();
+        t.cadence = tr->Collection().GetRows().GetValue(2, i).ToString();
+        t.status = tr->Collection().GetRows().GetValue(3, i).ToString();
+        t.load_type_default = tr->Collection().GetRows().GetValue(4, i).ToString();
+        t.one_shot_spent = tr->Collection().GetRows().GetValue(5, i).GetValue<bool>();
+        t.last_run_epoch = tr->Collection().GetRows().GetValue(6, i).GetValue<double>();
+        t.lease_epoch = tr->Collection().GetRows().GetValue(7, i).GetValue<double>();
+        t.parked_until_epoch = tr->Collection().GetRows().GetValue(8, i).GetValue<double>();
+        t.fail_count = static_cast<int>(tr->Collection().GetRows().GetValue(9, i).GetValue<int64_t>());
+        t.max_cycle_secs = static_cast<int>(tr->Collection().GetRows().GetValue(10, i).GetValue<int64_t>());
+        t.last_rows = tr->Collection().GetRows().GetValue(11, i).GetValue<int64_t>();
         targets.push_back(t);
     }
 
@@ -663,9 +663,9 @@ std::string PlanTickJson(duckdb::Connection &con) {
     if (!cr->HasError())
         for (size_t i = 0; i < cr->RowCount(); ++i) {
             plan::CdcRow c;
-            c.target = cr->GetValue(0, i).ToString();
-            c.status = cr->GetValue(1, i).ToString();
-            c.shadow_rows = cr->GetValue(2, i).GetValue<int64_t>();
+            c.target = cr->Collection().GetRows().GetValue(0, i).ToString();
+            c.status = cr->Collection().GetRows().GetValue(1, i).ToString();
+            c.shadow_rows = cr->Collection().GetRows().GetValue(2, i).GetValue<int64_t>();
             cdc.push_back(c);
         }
 
@@ -674,10 +674,10 @@ std::string PlanTickJson(duckdb::Connection &con) {
                         "coalesce(full_load_share,0.5), coalesce(stop,false) "
                         "FROM _erpl_rev_daemon LIMIT 1");
     if (!dr->HasError() && dr->RowCount() > 0) {
-        d.tick_secs = static_cast<int>(dr->GetValue(0, 0).GetValue<int64_t>());
-        d.max_workers = static_cast<int>(dr->GetValue(1, 0).GetValue<int64_t>());
-        d.full_load_share = dr->GetValue(2, 0).GetValue<double>();
-        d.stop = dr->GetValue(3, 0).GetValue<bool>();
+        d.tick_secs = static_cast<int>(dr->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>());
+        d.max_workers = static_cast<int>(dr->Collection().GetRows().GetValue(1, 0).GetValue<int64_t>());
+        d.full_load_share = dr->Collection().GetRows().GetValue(2, 0).GetValue<double>();
+        d.stop = dr->Collection().GetRows().GetValue(3, 0).GetValue<bool>();
     }
 
     const auto p = plan::PlanTick(targets, cdc, d, static_cast<double>(std::time(nullptr)));
@@ -851,11 +851,11 @@ extern "C" RFC_RC SAP_API ZPlanImpl(RFC_CONNECTION_HANDLE,
                 if (!r->HasError())
                     for (size_t i = 0; i < r->RowCount(); ++i) {
                         drift::Field f;
-                        f.name = r->GetValue(0, i).ToString();
+                        f.name = r->Collection().GetRows().GetValue(0, i).ToString();
                         // The target's DuckDB type is compared through the same
                         // mapping the DDIC side uses, so a difference means a real
                         // difference and not a spelling one.
-                        f.datatype = r->GetValue(1, i).ToString();
+                        f.datatype = r->Collection().GetRows().GetValue(1, i).ToString();
                         have.push_back(f);
                     }
             }
@@ -1200,7 +1200,7 @@ extern "C" RFC_RC SAP_API ZPlanImpl(RFC_CONNECTION_HANDLE,
                 auto kr = con.Query("SELECT coalesce(keys,'') FROM _erpl_rev_delta_state "
                                     "WHERE target=" + SqlLit(target));
                 if (!kr->HasError() && kr->RowCount() > 0)
-                    vkeys = SplitCsv(kr->GetValue(0, 0).ToString());
+                    vkeys = SplitCsv(kr->Collection().GetRows().GetValue(0, 0).ToString());
             }
             const auto vplan = validation::BuildPlan(pol, target, fields, vkeys);
 
@@ -1305,7 +1305,7 @@ extern "C" RFC_RC SAP_API ZPlanImpl(RFC_CONNECTION_HANDLE,
                 const auto rep = con.Query("SELECT count(*) FROM " + target);
                 if (!src_total.empty() && !rep->HasError() && rep->RowCount() > 0) {
                     const long long st = std::atoll(src_total.c_str());
-                    const long long rt = rep->GetValue(0, 0).GetValue<int64_t>();
+                    const long long rt = rep->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>();
                     if (st != rt && st < pol.sample_rows) {
                         ++mismatched;
                         if (first_bad.empty())
@@ -1361,8 +1361,8 @@ extern "C" RFC_RC SAP_API ZPlanImpl(RFC_CONNECTION_HANDLE,
                                 "ELSE status END WHERE target=" + SqlLit(target));
             if (up->HasError())
                 throw std::runtime_error("UNPARK failed: " + up->GetError());
-            const auto n = up->RowCount() > 0 && !up->GetValue(0, 0).IsNull()
-                               ? up->GetValue(0, 0).GetValue<int64_t>()
+            const auto n = up->RowCount() > 0 && !up->Collection().GetRows().GetValue(0, 0).IsNull()
+                               ? up->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>()
                                : 0;
             if (n == 0)
                 throw std::runtime_error("UNPARK: no delta registration for " + target);
@@ -1379,7 +1379,7 @@ extern "C" RFC_RC SAP_API ZPlanImpl(RFC_CONNECTION_HANDLE,
                                     "WHERE target=" + SqlLit(target));
             if (before->HasError() || before->RowCount() == 0)
                 throw std::runtime_error("SET_WM: no delta registration for " + target);
-            const auto from = before->GetValue(0, 0).ToString();
+            const auto from = before->Collection().GetRows().GetValue(0, 0).ToString();
 
             Exec(con, "BEGIN");
             try {
@@ -1408,7 +1408,7 @@ extern "C" RFC_RC SAP_API ZPlanImpl(RFC_CONNECTION_HANDLE,
                                 "WHERE target=" + SqlLit(target));
             std::string from_rel = target;
             if (!xf->HasError() && xf->RowCount() > 0) {
-                const auto v = xf->GetValue(0, 0).ToString();
+                const auto v = xf->Collection().GetRows().GetValue(0, 0).ToString();
                 if (!v.empty()) from_rel = v;
             }
             QueryResult qr = g_bridge->Query("SELECT * FROM " + from_rel + " LIMIT " +

@@ -15,7 +15,9 @@
 #include "table_render.hpp"
 #include "tui_model.hpp"
 
+#ifndef ERPL_REV_NO_TUI
 #include <ftxui/dom/elements.hpp>
+#endif
 
 namespace erpl_rev::cmd {
 
@@ -131,10 +133,12 @@ int RunTop(Options o);      // the replication monitor
 // that could drift from the first. `throughput_box` is the graph pane
 // builder (unused when `graph_on` is false); `term_cols` is the live width,
 // ignored when `once` fixes the frame at 80.
+#ifndef ERPL_REV_NO_TUI
 ftxui::Element RenderTopDocument(const tui::Snapshot &snap, int selected,
                                  const std::string &action_note, bool graph_on,
                                  const std::function<ftxui::Element(int)> &throughput_box,
                                  bool once, int term_cols);
+#endif
 
 // `abap export <dir>` -- write the embedded ABAP sources out as files, for any
 // delivery route that is not `setup` pushing them over ADT.

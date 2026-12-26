@@ -103,7 +103,7 @@ A registered RFC server (`RfcCreateServer`/`RfcLaunchServer`) hosts a handful of
 function modules whose payloads are **JSON / binary-sXML over scalar `STRING`
 params** — schema-generic, so no custom DDIC structures.
 
-**DuckDB 1.5.5** (parquet + json + quack built in) is linked **statically**, as are
+**DuckDB 2.0.1** (parquet + json + quack built in) is linked **statically**, as are
 libstdc++/libgcc and the `erpl-proto` RFC implementation. That is what makes a bundle
 a single file with nothing beside it — and a from-source build is the same
 configuration, so what you build locally is what ships.

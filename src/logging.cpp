@@ -142,11 +142,38 @@ void Logger::Configure() {
     }
 }
 
+void Logger::SetSink(Sink sink) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    sink_ = std::move(sink);
+}
+
 void Logger::Log(Level lvl, const char *component, const std::string &message, Fields fields) {
     if (!ShouldEmit(lvl)) return;
-    std::lock_guard<std::mutex> lk(mtx_);
-    if (json_) EmitJson(lvl, component, message, fields);
-    else       EmitConsole(lvl, component, message, fields);
+    Sink sink_copy;
+    std::string plain_line;
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        if (json_) {
+            EmitJson(lvl, component, message, fields);
+        } else {
+            EmitConsole(lvl, component, message, fields);
+        }
+        if (sink_) {
+            sink_copy = sink_;
+            plain_line = Timestamp(false) + " " + LevelNamePadded(lvl) + " [" +
+                         (component ? component : "?") + "] " + message;
+            for (const auto &f : fields) {
+                plain_line += ' ';
+                plain_line += f.key;
+                plain_line += '=';
+                if (f.quote) { plain_line += '"'; plain_line += f.value; plain_line += '"'; }
+                else         { plain_line += f.value; }
+            }
+        }
+    }
+    if (sink_copy) {
+        sink_copy(plain_line);
+    }
 }
 
 void Logger::EmitConsole(Level lvl, const char *component, const std::string &message,

@@ -3,7 +3,7 @@
 
 #include <string>
 
-#include "sapnwrfc.h"
+#include "erpl_sapnwrfc.hpp"
 
 namespace erpl_rev {
 

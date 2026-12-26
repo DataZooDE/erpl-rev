@@ -12,6 +12,7 @@
 // All records go to stderr (keeps stdout free, conventional for server logs).
 #pragma once
 
+#include <functional>
 #include <initializer_list>
 #include <mutex>
 #include <string>
@@ -45,6 +46,11 @@ class Logger {
     // Read the ERPL_REV_LOG_* environment once. Safe to call repeatedly.
     void Configure();
 
+    // Optional callback receiving each emitted console log line (plain, uncolored,
+    // without trailing newline). Pass an empty function to clear.
+    using Sink = std::function<void(const std::string &line)>;
+    void SetSink(Sink sink);
+
     bool ShouldEmit(Level lvl) const { return static_cast<int>(lvl) <= static_cast<int>(level_); }
 
     void Log(Level lvl, const char *component, const std::string &message, Fields fields = {});
@@ -75,6 +81,7 @@ class Logger {
     Level level_ = Level::Info;
     bool json_ = false;
     bool color_ = false;
+    Sink sink_;
 };
 
 // Shorthand accessor used at call sites: log::get().Info("rfc", ...).

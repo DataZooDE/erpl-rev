@@ -1,8 +1,12 @@
 cmake_minimum_required(VERSION 3.16)
 project(erpl_rev CXX)
 
-set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
+option(ERPL_REV_EMBEDDED "Build static erpl_rev_embedded library for host embedding (no own DuckDB, ftxui, telemetry, or RFC staticlib)" OFF)
+
+if(NOT ERPL_REV_EMBEDDED)
+  set(CMAKE_CXX_STANDARD 17)
+  set(CMAKE_CXX_STANDARD_REQUIRED ON)
+endif()
 
 # Sanitizers, off by default:
 #
@@ -34,7 +38,7 @@ if(ERPL_REV_SANITIZE)
   add_link_options(-fsanitize=${ERPL_REV_SANITIZE})
 endif()
 
-if(MSVC)
+if(MSVC AND NOT ERPL_REV_EMBEDDED)
   # Static CRT (/MT), to match DuckDB. duckdb/CMakeLists.txt sets
   # CMAKE_MSVC_RUNTIME_LIBRARY unconditionally as a plain variable, so it wins
   # inside its own subdirectory and cannot be overridden from here -- the only
@@ -55,6 +59,88 @@ endif()
 # otherwise it falls back to "dev" (see src/main.cpp / src/erpl_rev_telemetry.cpp).
 if(NOT DEFINED ERPL_REV_VERSION OR ERPL_REV_VERSION STREQUAL "")
   set(ERPL_REV_VERSION "dev")
+endif()
+
+if(NOT DEFINED DUCKDB_VERSION OR DUCKDB_VERSION STREQUAL "")
+  set(DUCKDB_VERSION "2.0.1")
+endif()
+
+# Shared non-TUI, non-telemetry engine sources compiled by both erpl_rev_embedded
+# and standalone erpl_rev_core so the two cannot drift.
+set(ERPL_REV_ENGINE_SOURCES
+  src/duckdb_bridge.cpp
+  src/control_schema.cpp
+  src/delta_plan.cpp
+  src/load_type.cpp
+  src/rfc_contract.cpp
+  src/tick_planner.cpp
+  src/cycle.cpp
+  src/split_planner.cpp
+  src/drift.cpp
+  src/transform_macros.cpp
+  src/validation.cpp
+  src/publish.cpp
+  src/metrics.cpp
+  src/cdc_status.cpp
+  src/portion.cpp
+  src/cds_delta.cpp
+  src/ape_validate.cpp
+  src/ape_decode.cpp
+  src/ape_graph.cpp
+  src/ape_envelope.cpp
+  src/ape_cycle.cpp
+  src/latency.cpp
+  src/cdc_dialect.cpp
+  src/json_util.cpp
+  src/sxml_binary.cpp
+  src/payload.cpp
+  src/adt.cpp
+  src/abap_codegen.cpp
+  src/db_client.cpp
+  src/table_render.cpp
+  src/cmd_sql.cpp
+  src/cmd_sync.cpp
+  src/cmd_abap.cpp
+  src/abap_skeletons.cpp
+  src/cli_common.cpp
+  src/tunnel.cpp
+  src/sap_setup.cpp)
+
+if(ERPL_REV_EMBEDDED)
+  if(NOT ERPL_REV_DUCKDB_INCLUDE OR NOT EXISTS "${ERPL_REV_DUCKDB_INCLUDE}/duckdb.hpp")
+    message(FATAL_ERROR "ERPL_REV_EMBEDDED=ON requires ERPL_REV_DUCKDB_INCLUDE pointing to DuckDB src/include (got '${ERPL_REV_DUCKDB_INCLUDE}').")
+  endif()
+  if(NOT ERPL_REV_RFC_INCLUDE OR NOT EXISTS "${ERPL_REV_RFC_INCLUDE}/sapnwrfc.h")
+    message(FATAL_ERROR "ERPL_REV_EMBEDDED=ON requires ERPL_REV_RFC_INCLUDE pointing to erpl-proto sapnwrfc.h include dir (got '${ERPL_REV_RFC_INCLUDE}').")
+  endif()
+
+  find_package(OpenSSL REQUIRED)
+  find_package(ZLIB REQUIRED)
+  find_package(Threads REQUIRED)
+
+  include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_abap.cmake")
+  erpl_generate_abap_assets(ERPL_ABAP_GENERATED)
+
+  add_library(erpl_rev_embedded STATIC
+    ${ERPL_REV_ENGINE_SOURCES}
+    ${ERPL_ABAP_GENERATED}
+    src/sap_uc.cpp
+    src/rfc_metadata.cpp
+    src/rfc_handlers.cpp
+    src/logging.cpp
+    src/embedded_server.cpp)
+  target_include_directories(erpl_rev_embedded PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${ERPL_REV_DUCKDB_INCLUDE}"
+    "${ERPL_REV_RFC_INCLUDE}")
+  target_compile_definitions(erpl_rev_embedded PUBLIC
+    ERPL_REV_EMBEDDED_NO_TELEMETRY=1
+    ERPL_REV_NO_TUI=1
+    ERPL_REV_DUCKDB_VERSION="${DUCKDB_VERSION}"
+    ERPL_REV_VERSION="${ERPL_REV_VERSION}")
+  target_link_libraries(erpl_rev_embedded PUBLIC OpenSSL::Crypto ZLIB::ZLIB Threads::Threads)
+  set_target_properties(erpl_rev_embedded PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  return()
 endif()
 
 # --- RFC backend: erpl-proto ------------------------------------------------
@@ -137,9 +223,6 @@ message(STATUS "erpl-rev RFC backend: erpl-proto (${_rfc_lib}), link=${RFC_LINK}
 # fine and then fail at the first `INSTALL quack`.
 # Reported by --smoke and stamped into telemetry; the engine itself comes from
 # the submodule, so this is a label, not a selector.
-if(NOT DEFINED DUCKDB_VERSION OR DUCKDB_VERSION STREQUAL "")
-  set(DUCKDB_VERSION "1.5.5")
-endif()
 
 # DuckDB is built from the pinned `duckdb/` submodule and linked statically.
 # There is deliberately no prebuilt-libduckdb path: DuckDB's release
@@ -169,11 +252,9 @@ set(BUILD_UNITTESTS OFF CACHE BOOL "" FORCE)
 set(BUILD_SHELL OFF CACHE BOOL "" FORCE)
 set(BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
 
-# Autoloading and autoinstall stay ON: the statically linked set below is the
-# engine's built-in extensions, while the server still installs `quack` and
-# opportunistically loads `httpfs` at runtime.
-set(ENABLE_EXTENSION_AUTOLOADING TRUE)
-set(ENABLE_EXTENSION_AUTOINSTALL TRUE)
+# Autoloading and autoinstall default to true in DuckDB v2.0.1; the capabilities
+# registered below (httplib, loadable_extensions, local_extension_repository)
+# enable runtime INSTALL/LOAD of quack, erpl_tunnel, and httpfs.
 set(DUCKDB_EXTENSION_CONFIGS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/duckdb_extensions.cmake")
 if(WIN32)
   set(DUCKDB_EXPLICIT_PLATFORM "windows_amd64")
@@ -182,15 +263,29 @@ endif()
 add_subdirectory(duckdb EXCLUDE_FROM_ALL)
 set(DUCKDB_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/duckdb/src/include")
 
-# duckdb_static, then the real generated loader, then the extension archives it
-# calls into. NOT dummy_static_extension_loader: that target exists for the
-# prebuilt libduckdb_static.a, which ships without a loader. Linking it here
-# satisfies the loader symbol with a no-op, so the extensions below compile in
-# and then never register -- which surfaces as 58 unit tests failing on icu
-# operators, not as anything mentioning extensions.
+# DuckDB v2.0.1 replaced duckdb_generated_extension_loader with a generated
+# C source registering each statically linked extension's describe function,
+# invoked before main() by static_extension_autoregister.cpp.
+enable_language(C)
+set(DUCKDB_MODULE_BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/duckdb")
+set(ERPL_REV_STATIC_EXTENSION_LOADER "${CMAKE_CURRENT_BINARY_DIR}/generated/erpl_rev_static_extension_loader.c")
+duckdb_write_static_extension_loader(${ERPL_REV_STATIC_EXTENSION_LOADER}
+  httplib loadable_extensions local_extension_repository
+  core_functions parquet icu json autocomplete)
+set(ERPL_REV_STATIC_EXTENSION_SOURCES
+  "${ERPL_REV_STATIC_EXTENSION_LOADER}"
+  "${CMAKE_CURRENT_SOURCE_DIR}/duckdb/extension/loader/static_extension_autoregister.cpp")
+
+# Each extension archive needs duckdb_static repeated after it on GNU ld.
+foreach(ext core_functions parquet icu json autocomplete)
+  target_link_libraries(${ext}_extension duckdb_static)
+endforeach()
+
 set(DUCKDB_LIB
     duckdb_static
-    duckdb_generated_extension_loader
+    duckdb_httplib
+    duckdb_loadable_extensions
+    duckdb_local_extension_repository
     core_functions_extension
     parquet_extension
     icu_extension
@@ -254,47 +349,11 @@ endif()
 # Deliberately NOT here: sap_uc/rfc_metadata/rfc_handlers (need the RFC SDK
 # headers), logging (only the server and rfc_handlers use it) and main.
 add_library(erpl_rev_core OBJECT
-  src/duckdb_bridge.cpp
-  src/control_schema.cpp
-  src/delta_plan.cpp
-  src/load_type.cpp
-  src/rfc_contract.cpp
-  src/tick_planner.cpp
-  src/cycle.cpp
-  src/split_planner.cpp
-  src/drift.cpp
-  src/transform_macros.cpp
-  src/validation.cpp
-  src/publish.cpp
-  src/metrics.cpp
+  ${ERPL_REV_ENGINE_SOURCES}
   src/tui_model.cpp
   src/tui_graph.cpp
   src/tui_theme.cpp
   src/cmd_top.cpp
-  src/cdc_status.cpp
-  src/portion.cpp
-  src/cds_delta.cpp
-  src/ape_validate.cpp
-  src/ape_decode.cpp
-  src/ape_graph.cpp
-  src/ape_envelope.cpp
-  src/ape_cycle.cpp
-  src/latency.cpp
-  src/cdc_dialect.cpp
-  src/json_util.cpp
-  src/sxml_binary.cpp
-  src/payload.cpp
-  src/adt.cpp
-  src/abap_codegen.cpp
-  src/db_client.cpp
-  src/table_render.cpp
-  src/cmd_sql.cpp
-  src/cmd_sync.cpp
-  src/cmd_abap.cpp
-  src/abap_skeletons.cpp
-  src/cli_common.cpp
-  src/tunnel.cpp
-  src/sap_setup.cpp
   src/erpl_rev_telemetry.cpp
   ${ERPL_ABAP_GENERATED})
 target_include_directories(erpl_rev_core PUBLIC src "${DUCKDB_INCLUDE}")
@@ -322,7 +381,8 @@ add_executable(erpl_rev_server
   src/rfc_metadata.cpp
   src/rfc_handlers.cpp
   src/logging.cpp
-  src/main.cpp)
+  src/main.cpp
+  ${ERPL_REV_STATIC_EXTENSION_SOURCES})
 
 # DuckDB is linked INTO this executable, so a loaded .duckdb_extension resolves
 # its duckdb:: symbols against the binary rather than a libduckdb.so. -rdynamic
@@ -397,7 +457,8 @@ if(TRUE)  # tests always build; DuckDB is in-tree
     test/test_cmd_abap.cpp
     test/test_tunnel.cpp
     test/bench_ingest.cpp
-    test/bench_cycle.cpp)
+    test/bench_cycle.cpp
+    ${ERPL_REV_STATIC_EXTENSION_SOURCES})
   # The coverage matrix in test/test_variant_coverage.cpp works by switching
   # over each enum with no `default:`. That is only a WARNING by default, so the
   # gate compiled happily with a variant missing and proved nothing -- the exact

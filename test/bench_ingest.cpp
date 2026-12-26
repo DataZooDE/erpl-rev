@@ -236,7 +236,7 @@ void StratEg(Connection &con, long long n, long long pkg, int ncol, const std::s
     std::string sel = CastInsert(tgt, stg, ncol);
     for (long long r = 0; r < n;) {
         long long end = (r + pkg < n) ? r + pkg : n;
-        { Appender app(con, stg);
+        { Appender app(con, Identifier(stg));
           for (long long i = r; i < end; i++) {
               app.BeginRow();
               for (int c = 0; c < ncol; c++) app.Append(Value(Cell(c, i)));
@@ -256,14 +256,14 @@ void StratFg(Connection &con, long long n, long long pkg, int ncol, const std::s
     duckdb::vector<LogicalType> vtypes(ncol, LogicalType::VARCHAR);
     for (long long r = 0; r < n;) {
         long long end = (r + pkg < n) ? r + pkg : n;
-        { Appender app(con, stg);
+        { Appender app(con, Identifier(stg));
           DataChunk chunk; chunk.Initialize(Allocator::DefaultAllocator(), vtypes);
           for (long long i = r; i < end;) {
               long long blk = (end - i < STANDARD_VECTOR_SIZE) ? (end - i) : STANDARD_VECTOR_SIZE;
               chunk.Reset();
               for (int c = 0; c < ncol; c++) {
                   Vector &v = chunk.data[c];
-                  auto out = FlatVector::GetData<string_t>(v);
+                  auto out = FlatVector::GetDataMutable<string_t>(v);
                   for (long long k = 0; k < blk; k++)
                       out[k] = StringVector::AddString(v, Cell(c, i + k));
               }
@@ -287,7 +287,7 @@ double Timed(const std::function<void()> &f) {
 
 long long CountOf(Connection &con, const std::string &t) {
     auto r = con.Query("SELECT count(*) FROM " + t);
-    return r->GetValue(0, 0).GetValue<int64_t>();
+    return r->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>();
 }
 
 } // namespace
@@ -406,7 +406,7 @@ namespace {
 // OLD page producer (pre-Q10): GetValue().ToString() per cell -> Table -> Encode.
 std::string OldEncodePages(Connection &con, const std::string &sql,
                            const std::vector<std::string> &cols) {
-    auto r = con.SendQuery(sql);
+    auto r = con.Submit(sql);
     erpl_rev::sxml::Table tbl;
     tbl.columns = cols;
     const idx_t ncol = cols.size();
@@ -429,7 +429,7 @@ std::string OldEncodePages(Connection &con, const std::string &sql,
 // NEW page producer (Q10): mirrors ProducePage's flat VARCHAR fast path.
 std::string NewEncodePages(Connection &con, const std::string &sql,
                            const std::vector<std::string> &cols) {
-    auto r = con.SendQuery(sql);
+    auto r = con.Submit(sql);
     const idx_t ncol = cols.size();
     erpl_rev::sxml::StreamEncoder enc(cols);
     while (true) {

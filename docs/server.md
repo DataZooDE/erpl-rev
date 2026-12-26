@@ -42,9 +42,7 @@ to connect from something else:
 SELECT * FROM quack_query('quack:localhost', 'SELECT 42', token => '<token>');
 ```
 
-**DuckDB 2.0.x clients cannot connect.** erpl-rev embeds DuckDB 1.5.5, and its quack
-does not talk to a 2.0.x client. To hand data to one, have the server write it to a
-file and read that instead:
+erpl-rev embeds DuckDB 2.0.1. To hand data to an offline reader as a file, have the server write it out instead:
 
 ```bash
 erpl-rev sql "COPY (SELECT * FROM mara) TO 'mara.parquet' (FORMAT parquet)"
