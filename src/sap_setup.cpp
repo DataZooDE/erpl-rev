@@ -568,7 +568,9 @@ Plan MakePlan(const Diagnosis &d, const Options &o) {
     }
 
     // Two servers under one program ID share the calls of both destinations.
-    if ((second || o.program_set) && p.blocked.empty()) {
+    // Checked whenever a destination is written, wherever the value comes from.
+    if ((second || o.program_set || p.create_destination || p.run_setup_class) &&
+        p.blocked.empty()) {
         for (const auto &s : d.servers)
             if (s.name != NameOf(o.destination) && OptionOf(s.opts, "N") == o.program_id) {
                 p.blocked = "The destination " + s.name + " already uses the program id " +

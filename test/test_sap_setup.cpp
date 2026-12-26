@@ -635,3 +635,17 @@ TEST_CASE("a program id that another destination has is refused", "[setup][desti
     // Without --program-id nothing changes for what is there already.
     CHECK(MakePlan(Seen(two, "ERPL_REV"), DefaultOptions()).blocked.empty());
 }
+
+// ERPL_REV_PROGRAM_ID or the config file give the value: program_set stays false.
+TEST_CASE("a taken program id is refused wherever it comes from", "[setup][destination]") {
+    const auto two = Probe(ServerLine("ERPL_REV") + ServerLine("ERPL_REV_QA"), 2);
+    Options o = DefaultOptions();
+    o.program_id = "ERPL_REV_QA";
+    o.gwserv_set = true;   // rewrites ERPL_REV
+    CHECK_THAT(MakePlan(Seen(two, "ERPL_REV"), o).blocked, ContainsSubstring("ERPL_REV_QA"));
+    o.gwserv_set = false;  // creates ERPL_REV
+    const auto other = Probe(ServerLine("ERPL_REV_QA"), 1);
+    CHECK_THAT(MakePlan(Seen(other, "ERPL_REV"), o).blocked, ContainsSubstring("ERPL_REV_QA"));
+    // Nothing is written: an ERPL_REV that is there stays, and nothing stops.
+    CHECK(MakePlan(Seen(two, "ERPL_REV"), o).blocked.empty());
+}
