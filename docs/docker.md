@@ -29,8 +29,7 @@ docker run -d --name erpl-rev \
   ghcr.io/datazoode/erpl-rev:latest
 ```
 
-Add the DuckDB network server (quack) and publish its port. DuckDB 2.0.x clients
-cannot connect to it (the image embeds 1.5.5); see [`server.md`](server.md#the-quack-listener-and-its-token):
+Add the DuckDB network server (quack) and publish its port (the image embeds DuckDB 2.0.1); see [`server.md`](server.md#the-quack-listener-and-its-token):
 
 ```bash
 docker run -d --name erpl-rev \
@@ -77,7 +76,7 @@ gateway — handy as a post-pull sanity check:
 
 ```bash
 docker run --rm ghcr.io/datazoode/erpl-rev:latest --smoke
-# -> erpl-rev smoke ok: RFC backend erpl-proto 0.0.1 (0.0.1); DuckDB {"v":"v1.5.5"}
+# -> erpl-rev smoke ok: RFC backend erpl-proto 0.0.1 (0.0.1); DuckDB {"v":"v2.0.1"}
 ```
 
 ## Notes

@@ -38,7 +38,7 @@
 #include <thread>
 #include <vector>
 
-#include "sapnwrfc.h"
+#include "erpl_sapnwrfc.hpp"
 #include "datazoo_banner.hpp"
 
 // Product version baked in at build time (CI passes -DERPL_REV_VERSION=X.Y.Z).

@@ -54,7 +54,7 @@ std::string Scalar(duckdb::Connection &con, const std::string &sql) {
     auto r = con.Query(sql);
     REQUIRE_FALSE(r->HasError());
     if (r->RowCount() == 0) return "";
-    return r->GetValue(0, 0).IsNull() ? "" : r->GetValue(0, 0).ToString();
+    return r->Collection().GetRows().GetValue(0, 0).IsNull() ? "" : r->Collection().GetRows().GetValue(0, 0).ToString();
 }
 
 bool HasColumn(duckdb::Connection &con, const std::string &table, const std::string &col) {
@@ -203,7 +203,7 @@ TEST_CASE("control_schema: a fresh file gets the same shape as a migrated one", 
     REQUIRE_FALSE(b->HasError());
     REQUIRE(a->RowCount() == b->RowCount());
     for (size_t i = 0; i < a->RowCount(); ++i)
-        CHECK(a->GetValue(0, i).ToString() == b->GetValue(0, i).ToString());
+        CHECK(a->Collection().GetRows().GetValue(0, i).ToString() == b->Collection().GetRows().GetValue(0, i).ToString());
 }
 
 TEST_CASE("migrate: v8 does not re-seed a target that was already seeded",
@@ -239,7 +239,7 @@ TEST_CASE("migrate: v8 does not re-seed a target that was already seeded",
     auto one = [&](const std::string &sql) {
         auto r = con.Query(sql);
         REQUIRE_FALSE(r->HasError());
-        return r->GetValue(0, 0).ToString();
+        return r->Collection().GetRows().GetValue(0, 0).ToString();
     };
     CHECK(one("SELECT one_shot_spent FROM _erpl_rev_delta_state "
               "WHERE target='already_seeded'") == "false");

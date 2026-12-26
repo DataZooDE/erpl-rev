@@ -21,6 +21,7 @@
 #include <unordered_map>
 
 #include "duckdb.hpp"
+#include "duckdb/main/query_result_stream.hpp"
 
 // Same guard as erpl_rev_telemetry.cpp: the version is a compile definition on
 // the real targets, and this keeps the file compilable (and readable by tooling)
@@ -124,13 +125,55 @@ struct WriteConflict : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-[[noreturn]] void ThrowQueryError(duckdb::QueryResult &r) {
+[[noreturn]] void ThrowQueryError(const duckdb::BaseQueryResult &r) {
     const std::string msg = "DuckDB query failed: " + r.GetError();
     if (r.GetErrorObject().Type() == duckdb::ExceptionType::TRANSACTION &&
         (msg.find("Conflict on") != std::string::npos ||
          msg.find("write-write conflict") != std::string::npos))
         throw WriteConflict(msg);
     throw std::runtime_error(msg);
+}
+
+[[noreturn]] void ThrowQueryError(const duckdb::ResultStreamBase &r) {
+    const std::string msg = "DuckDB query failed: " + r.GetError();
+    if (r.GetErrorObject().Type() == duckdb::ExceptionType::TRANSACTION &&
+        (msg.find("Conflict on") != std::string::npos ||
+         msg.find("write-write conflict") != std::string::npos))
+        throw WriteConflict(msg);
+    throw std::runtime_error(msg);
+}
+
+// DuckDB v2.0.1 replaced Connection::SendQuery (multi-statement chained ->next)
+// with single-statement Connection::Submit + QueryResultStream. Run leading
+// statements eagerly and submit the last statement, streaming only when safe
+// for early cancellation (SELECT that writes nothing).
+bool RunLeadingAndSubmitLast(
+    duckdb::Connection &con, const std::string &sql,
+    duckdb::unique_ptr<duckdb::QueryResult> &res_out,
+    std::unique_ptr<duckdb::QueryResultStream<duckdb::ChunkFormat>> &stream_out) {
+    auto stmts = con.ExtractStatements(sql);
+    if (stmts.empty()) return false;
+    for (size_t i = 0; i + 1 < stmts.size(); ++i) {
+        auto lead = con.Query(std::move(stmts[i]));
+        if (lead->HasError()) ThrowQueryError(*lead);
+    }
+    const auto st_type = stmts.back()->type;
+    auto submitted = con.Submit(std::move(stmts.back()));
+    if (submitted->HasError()) ThrowQueryError(*submitted);
+    if (duckdb::StreamsByDefault(st_type, *submitted, /*reads_to_the_end=*/false)) {
+        stream_out = std::make_unique<duckdb::QueryResultStream<duckdb::ChunkFormat>>(
+            std::move(submitted));
+    } else {
+        // Materialize() only marks the result retained; Complete() actually
+        // runs it now so DDL/DML without QUERY_RESULT execute and any error
+        // (e.g. WriteConflict) is surfaced via ThrowQueryError instead of
+        // throwing InvalidInputException from Fetch().
+        submitted->Materialize();
+        submitted->Complete();
+        if (submitted->HasError()) ThrowQueryError(*submitted);
+        res_out = std::move(submitted);
+    }
+    return true;
 }
 
 } // namespace
@@ -151,7 +194,8 @@ struct WriteConflict : std::runtime_error {
 // background task stops touching `result`/`con` before those are destroyed.
 struct Cursor {
     std::unique_ptr<duckdb::Connection> con;
-    std::unique_ptr<duckdb::QueryResult> result;
+    duckdb::unique_ptr<duckdb::QueryResult> result;
+    std::unique_ptr<duckdb::QueryResultStream<duckdb::ChunkFormat>> stream;
     std::vector<QueryColumn> columns;
     std::mutex mtx;          // serialises Fetch on this cursor
     bool done = false;
@@ -180,9 +224,16 @@ CursorPage ProducePage(Cursor &cur, long long page_rows) {
 
     long long got = 0;
     while (page_rows <= 0 || got < page_rows) {
-        auto chunk = cur.result->Fetch();
-        if (cur.result->HasError())
-            throw std::runtime_error("DuckDB query failed: " + cur.result->GetError());
+        duckdb::unique_ptr<duckdb::DataChunk> chunk;
+        if (cur.stream) {
+            chunk = cur.stream->Fetch();
+            if (cur.stream->HasError())
+                throw std::runtime_error("DuckDB query failed: " + cur.stream->GetError());
+        } else {
+            chunk = cur.result->Fetch();
+            if (cur.result->HasError())
+                throw std::runtime_error("DuckDB query failed: " + cur.result->GetError());
+        }
         if (!chunk || chunk->size() == 0) { cur.done = true; break; }
         chunk->Flatten();   // guarantee FLAT vectors so string_t reads are direct
         const duckdb::idx_t n = chunk->size();
@@ -426,7 +477,7 @@ DuckDbBridge::DuckDbBridge(const std::string &path, const std::string &init_sql)
     {
         auto t = con.Query("SELECT count(*) FROM duckdb_tables() WHERE lower(table_name)='tcurx'");
         have_tcurx = !t->HasError() && t->RowCount() > 0 &&
-                     t->GetValue(0, 0).GetValue<int64_t>() > 0;
+                     t->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>() > 0;
     }
     auto cmac = con.Query(CurrencyMacroSql(have_tcurx));
     if (cmac->HasError())
@@ -465,20 +516,24 @@ DuckDbBridge::~DuckDbBridge() = default;
 CursorOpen DuckDbBridge::OpenCursor(const std::string &sql) {
     auto cur = std::make_shared<Cursor>();
     cur->con = std::make_unique<duckdb::Connection>(*db_);
-    auto r = cur->con->SendQuery(sql);   // streaming; runs all statements, streams the last
-    if (r->HasError())
-        throw std::runtime_error("DuckDB query failed: " + r->GetError());
+    duckdb::unique_ptr<duckdb::QueryResult> res;
+    std::unique_ptr<duckdb::QueryResultStream<duckdb::ChunkFormat>> stream;
+    if (!RunLeadingAndSubmitLast(*cur->con, sql, res, stream))
+        throw std::runtime_error("DuckDB query failed: empty statement");
+    const auto &names = stream ? stream->GetNames() : res->GetNames();
+    const auto &types = stream ? stream->GetTypes() : res->GetTypes();
     std::unordered_map<std::string, int> seen;
-    for (duckdb::idx_t c = 0; c < r->ColumnCount(); c++) {
-        std::string name = SanitizeColName(r->names[c]);
+    for (duckdb::idx_t c = 0; c < names.size(); c++) {
+        std::string name = SanitizeColName(names[c].GetIdentifierName());
         if (int &n = seen[name]) {            // collision -> suffix _2, _3, …
             std::string suffix = "_" + std::to_string(++n);
             if (name.size() + suffix.size() > 30) name = name.substr(0, 30 - suffix.size());
             name += suffix;
         } else { n = 1; }
-        cur->columns.push_back({name, r->types[c].ToString()});
+        cur->columns.push_back({name, types[c].ToString()});
     }
-    cur->result = std::move(r);
+    cur->result = std::move(res);
+    cur->stream = std::move(stream);
 
     std::lock_guard<std::mutex> lk(cursors_->mtx);
     if (cursors_->map.size() >= CursorStore::kMaxOpen)
@@ -549,6 +604,14 @@ void DuckDbBridge::Execute(const std::string &sql) {
 
 std::string DuckDbBridge::StartQuack(const std::string &listen, bool allow_other_host,
                                     const std::string &token) {
+    // quack_serve's token generator calls DatabaseInstance::GetEncryptionUtil(false),
+    // which autoloads httpfs. Install and load httpfs in the host before entering
+    // quack.duckdb_extension so a missing httpfs cannot throw from
+    // InstallExternalExtension across the static-libgcc / dynamic-libstdc++
+    // boundary (SIGABRT on Linux) or raise InvalidConfigurationException on Windows.
+    Execute("INSTALL httpfs");
+    Execute("LOAD httpfs");
+
     // The quack extension is not bundled — pull it from the configured
     // extension repository (idempotent if already cached) and load it.
     Execute("INSTALL quack");
@@ -622,39 +685,40 @@ QueryResult DuckDbBridge::Query(const std::string &sql, long long max_rows, bool
 }
 
 QueryResult DuckDbBridge::QueryOnce(const std::string &sql, long long max_rows, bool want_total) {
-    // Stream the result: SendQuery runs any leading statements (INSTALL/LOAD/…)
-    // eagerly and returns the LAST statement's result lazily, so a capped SELECT
-    // stops after cap+1 rows instead of materializing + draining the whole result
+    // Stream the result: RunLeadingAndSubmitLast runs any leading statements
+    // eagerly and streams the LAST statement lazily when safe for early stop
     // (a capped `SELECT *` over a huge table no longer scans it all). With
     // want_total=true (or no cap), the full result is drained to report the exact
-    // total. Non-result final statements (INSERT/DDL/…) just run.
+    // total. Non-result final statements (INSERT/DDL/…) materialize and return.
     duckdb::Connection con(*db_);
-    auto head = con.SendQuery(sql);
-    if (head->HasError()) ThrowQueryError(*head);
-    // Multi-statement: leading statements are materialized + chained via ->next;
-    // the LAST is the (streamed) result we return. `head` owns the chain — when it
-    // destructs on return, an early-stopped stream is cancelled.
-    duckdb::QueryResult *r = head.get();
-    while (r->next) r = r->next.get();
-    if (r->HasError()) ThrowQueryError(*r);
-
+    duckdb::unique_ptr<duckdb::QueryResult> res;
+    std::unique_ptr<duckdb::QueryResultStream<duckdb::ChunkFormat>> stream;
     QueryResult out;
-    if (r->properties.return_type != duckdb::StatementReturnType::QUERY_RESULT)
+    if (!RunLeadingAndSubmitLast(con, sql, res, stream))
         return out;
 
-    const idx_t ncol = r->ColumnCount();
+    const auto &props = stream ? stream->GetStatementProperties() : res->GetStatementProperties();
+    if (props.return_type != duckdb::StatementReturnType::QUERY_RESULT)
+        return out;
+
+    const auto &names = stream ? stream->GetNames() : res->GetNames();
+    const auto &types = stream ? stream->GetTypes() : res->GetTypes();
+    const idx_t ncol = names.size();
     for (idx_t c = 0; c < ncol; c++)
-        out.columns.push_back({r->names[c], r->types[c].ToString()});
+        out.columns.push_back({names[c].GetIdentifierName(), types[c].ToString()});
 
     long long total = 0;   // rows seen (== shipped unless want_total drains past cap)
     bool more = false;     // at least one row exists beyond the cap
     bool stop = false;
     while (!stop) {
-        auto chunk = r->Fetch();
-        // A stream that fails part-way hands back no chunk, exactly like one
-        // that is finished. UPDATE ... RETURNING runs here, so this is also
-        // where its conflict shows up.
-        if (r->HasError()) ThrowQueryError(*r);
+        duckdb::unique_ptr<duckdb::DataChunk> chunk;
+        if (stream) {
+            chunk = stream->Fetch();
+            if (stream->HasError()) ThrowQueryError(*stream);
+        } else {
+            chunk = res->Fetch();
+            if (res->HasError()) ThrowQueryError(*res);
+        }
         if (!chunk || chunk->size() == 0) break;
         const idx_t nrow = chunk->size();
         for (idx_t row = 0; row < nrow; row++) {
@@ -674,7 +738,7 @@ QueryResult DuckDbBridge::QueryOnce(const std::string &sql, long long max_rows, 
                 if (val.IsNull()) {
                     obj += "null";
                 } else {
-                    auto id = r->types[c].id();
+                    auto id = types[c].id();
                     bool numeric =
                         id == duckdb::LogicalTypeId::TINYINT ||
                         id == duckdb::LogicalTypeId::SMALLINT ||
@@ -853,7 +917,7 @@ long long DuckDbBridge::IngestBxml(const std::string &target,
             throw std::runtime_error("DuckDB describe failed: " + desc->GetError());
         std::unordered_map<std::string, duckdb::LogicalType> tcol;
         for (duckdb::idx_t c = 0; c < desc->ColumnCount(); c++)
-            tcol.emplace(LowerName(desc->names[c]), desc->types[c]);
+            tcol.emplace(LowerName(desc->ColumnName(c).GetIdentifierName()), desc->GetTypes()[c]);
         coltypes.reserve(ncols);
         for (auto &cn : cols) {
             auto it = tcol.find(LowerName(cn));
@@ -869,7 +933,11 @@ long long DuckDbBridge::IngestBxml(const std::string &target,
             vtypes.push_back(coltypes[i].id() == duckdb::LogicalTypeId::BLOB
                                  ? duckdb::LogicalType::BLOB
                                  : duckdb::LogicalType::VARCHAR);
-        duckdb::vector<std::string> vnames(cols.begin(), cols.end());
+        duckdb::vector<duckdb::Identifier> vnames;
+        vnames.reserve(cols.size());
+        for (const auto &cn : cols) {
+            vnames.emplace_back(cn);
+        }
 
         // One set-based statement with per-column casts (atomic: a bad cast
         // aborts the whole package and leaves the target unchanged).
@@ -970,7 +1038,7 @@ long long DuckDbBridge::IngestBxml(const std::string &target,
             sql = "INSERT INTO " + target + " (" + collist + ") " + sel;
         }
 
-        app = std::make_unique<duckdb::QueryAppender>(con, sql, vtypes, vnames, src_rel);
+        app = std::make_unique<duckdb::QueryAppender>(con, sql, vtypes, vnames, duckdb::Identifier(src_rel));
         chunk.Initialize(duckdb::Allocator::DefaultAllocator(), vtypes);
         chunk.Reset();
     };
@@ -981,7 +1049,7 @@ long long DuckDbBridge::IngestBxml(const std::string &target,
     auto on_row = [&](const std::vector<std::string_view> &vals) {
         for (size_t c = 0; c < ncols; c++) {
             duckdb::Vector &v = chunk.data[c];
-            auto out = duckdb::FlatVector::GetData<duckdb::string_t>(v);
+            auto out = duckdb::FlatVector::GetDataMutable<duckdb::string_t>(v);
             std::string_view cell = c < vals.size() ? vals[c] : std::string_view();
             // AddStringOrBlob: no UTF-8 validation -- fits both VARCHAR text and
             // raw BLOB bytes.
@@ -1038,7 +1106,7 @@ SnapshotResult DuckDbBridge::SnapshotMerge(const std::string &target,
             throw std::runtime_error("DuckDB describe failed: " + d->GetError());
         std::vector<std::pair<std::string, std::string>> out;
         for (duckdb::idx_t c = 0; c < d->ColumnCount(); c++)
-            out.emplace_back(LowerName(d->names[c]), d->types[c].ToString());
+            out.emplace_back(LowerName(d->ColumnName(c).GetIdentifierName()), d->GetTypes()[c].ToString());
         return out;
     };
     auto target_cols = describe(target);
@@ -1060,8 +1128,8 @@ SnapshotResult DuckDbBridge::SnapshotMerge(const std::string &target,
             throw std::runtime_error("DuckDB snapshot registration read failed: " +
                                      reg->GetError());
         if (reg->RowCount() > 0) {
-            want_log = reg->GetValue(0, 0).GetValue<bool>();
-            subset = !reg->GetValue(1, 0).ToString().empty();
+            want_log = reg->Collection().GetRows().GetValue(0, 0).GetValue<bool>();
+            subset = !reg->Collection().GetRows().GetValue(1, 0).ToString().empty();
         }
     }
 
@@ -1126,9 +1194,9 @@ SnapshotResult DuckDbBridge::SnapshotMerge(const std::string &target,
         auto cr = con.Query(q);
         if (cr->HasError())
             throw std::runtime_error("DuckDB snapshot count failed: " + cr->GetError());
-        res.ins = cr->GetValue(0, 0).GetValue<int64_t>();
-        res.upd = cr->GetValue(1, 0).GetValue<int64_t>();
-        res.del = cr->GetValue(2, 0).GetValue<int64_t>();
+        res.ins = cr->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>();
+        res.upd = cr->Collection().GetRows().GetValue(1, 0).GetValue<int64_t>();
+        res.del = cr->Collection().GetRows().GetValue(2, 0).GetValue<int64_t>();
     }
 
     // Reconcile the full snapshot onto the target with one native MERGE INTO:
@@ -1166,7 +1234,7 @@ SnapshotResult DuckDbBridge::SnapshotMerge(const std::string &target,
             auto rq = con.Query("SELECT nextval('_erpl_rev_run_seq')");
             if (rq->HasError())
                 throw std::runtime_error("snapshot: cannot allocate a run id: " + rq->GetError());
-            const std::string run_id = std::to_string(rq->GetValue(0, 0).GetValue<int64_t>());
+            const std::string run_id = std::to_string(rq->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>());
             // _commit_ts stays NULL: a snapshot has no source clock.
             auto append = [&](const std::string &vals, const char *op, const std::string &from) {
                 Exec(con, "INSERT INTO " + log + " (" + collist +
@@ -1205,15 +1273,15 @@ CdcState DuckDbBridge::CdcGet(const std::string &target) {
     CdcState s;
     if (r->RowCount() == 0) return s;
     s.exists = true;
-    s.target = r->GetValue(0, 0).ToString();
-    s.source = r->GetValue(1, 0).ToString();
-    s.keys = r->GetValue(2, 0).ToString();
-    s.platform = r->GetValue(3, 0).ToString();
-    s.mode = r->GetValue(4, 0).ToString();
-    auto lt = r->GetValue(5, 0);
+    s.target = r->Collection().GetRows().GetValue(0, 0).ToString();
+    s.source = r->Collection().GetRows().GetValue(1, 0).ToString();
+    s.keys = r->Collection().GetRows().GetValue(2, 0).ToString();
+    s.platform = r->Collection().GetRows().GetValue(3, 0).ToString();
+    s.mode = r->Collection().GetRows().GetValue(4, 0).ToString();
+    auto lt = r->Collection().GetRows().GetValue(5, 0);
     s.log_table = lt.IsNull() ? std::string() : lt.ToString();
-    s.status = r->GetValue(6, 0).ToString();
-    s.position = r->GetValue(7, 0).GetValue<int64_t>();
+    s.status = r->Collection().GetRows().GetValue(6, 0).ToString();
+    s.position = r->Collection().GetRows().GetValue(7, 0).GetValue<int64_t>();
     return s;
 }
 
@@ -1337,11 +1405,11 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
     auto mq = con.Query("SELECT max(\"_seq\") FROM " + staging);
     if (mq->HasError())
         throw std::runtime_error("CDC: staging read failed: " + mq->GetError());
-    if (mq->RowCount() == 0 || mq->GetValue(0, 0).IsNull()) {
+    if (mq->RowCount() == 0 || mq->Collection().GetRows().GetValue(0, 0).IsNull()) {
         Exec(con, "DROP TABLE IF EXISTS " + staging);
         return res;   // applied=false
     }
-    const long long max_seq = mq->GetValue(0, 0).GetValue<int64_t>();
+    const long long max_seq = mq->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>();
 
     // Target + staging column metadata up front: the key match AND the upsert both
     // cast the log's SAP-raw NVARCHAR text to the target column TYPES.
@@ -1354,11 +1422,11 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
     // whether a value still needs parsing.
     std::map<std::string, std::string> stype;
     for (duckdb::idx_t c = 0; c < scols->ColumnCount(); c++)
-        stype[LowerName(scols->names[c])] = scols->types[c].ToString();
+        stype[LowerName(scols->ColumnName(c).GetIdentifierName())] = scols->GetTypes()[c].ToString();
     auto in_staging = [&](const std::string &n) { return stype.count(n) > 0; };
     auto type_of = [&](const std::string &n) -> std::string {
         for (duckdb::idx_t c = 0; c < tcols->ColumnCount(); c++)
-            if (LowerName(tcols->names[c]) == n) return tcols->types[c].ToString();
+            if (LowerName(tcols->ColumnName(c).GetIdentifierName()) == n) return tcols->GetTypes()[c].ToString();
         return "VARCHAR";
     };
 
@@ -1478,8 +1546,8 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
         if (icols->HasError())
             throw std::runtime_error("CDC: images describe failed: " + icols->GetError());
         for (duckdb::idx_t c = 0; c < icols->ColumnCount(); c++) {
-            iset.insert(LowerName(icols->names[c]));
-            itype[LowerName(icols->names[c])] = icols->types[c].ToString();
+            iset.insert(LowerName(icols->ColumnName(c).GetIdentifierName()));
+            itype[LowerName(icols->ColumnName(c).GetIdentifierName())] = icols->GetTypes()[c].ToString();
         }
     }
 
@@ -1488,7 +1556,7 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
     // upsert == DO NOTHING).
     std::vector<std::string> dcols, dtypes;
     for (duckdb::idx_t c = 0; c < tcols->ColumnCount(); c++) {
-        std::string n = LowerName(tcols->names[c]);
+        std::string n = LowerName(tcols->ColumnName(c).GetIdentifierName());
         // __erpl_* is this engine's own namespace: the keys-mode projection
         // carries the trigger's op and timestamp through as __erpl_op/__erpl_ts,
         // and a source column of that name would make the projection ambiguous
@@ -1498,7 +1566,7 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
                 "CDC: " + target + " has a column named '" + n +
                 "'; __erpl_ is reserved for replication control columns");
         const bool present = keys_mode ? in_images(n) : in_staging(n);
-        if (present) { dcols.push_back(n); dtypes.push_back(tcols->types[c].ToString()); }
+        if (present) { dcols.push_back(n); dtypes.push_back(tcols->GetTypes()[c].ToString()); }
     }
 
     // A target column the images do not carry would be WIPED, not left stale:
@@ -1515,7 +1583,7 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
     if (keys_mode) {
         std::vector<std::string> missing;
         for (duckdb::idx_t c = 0; c < tcols->ColumnCount(); c++) {
-            const std::string n = LowerName(tcols->names[c]);
+            const std::string n = LowerName(tcols->ColumnName(c).GetIdentifierName());
             if (!n.empty() && n[0] == '_') continue;   // engine-owned
             if (std::find(dcols.begin(), dcols.end(), n) == dcols.end()) missing.push_back(n);
         }
@@ -1577,9 +1645,9 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
             "(SELECT count(*) FROM " + net_iu + " c WHERE EXISTS (SELECT 1 FROM " + target +
               " t WHERE " + dj + ")) AS upd");
         if (cr->HasError()) throw std::runtime_error("CDC: count failed: " + cr->GetError());
-        res.del = cr->GetValue(0, 0).GetValue<int64_t>();
-        res.ins = cr->GetValue(1, 0).GetValue<int64_t>();
-        res.upd = cr->GetValue(2, 0).GetValue<int64_t>();
+        res.del = cr->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>();
+        res.ins = cr->Collection().GetRows().GetValue(1, 0).GetValue<int64_t>();
+        res.upd = cr->Collection().GetRows().GetValue(2, 0).GetValue<int64_t>();
 
         if (keys_mode) {
             // Re-count against the images: a net-I/U key the re-read could not
@@ -1600,9 +1668,9 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
                   target + " t WHERE " + key_join("t", "c", true) + ")) AS upd");
             if (kr->HasError())
                 throw std::runtime_error("CDC: keys-mode count failed: " + kr->GetError());
-            res.del += kr->GetValue(0, 0).GetValue<int64_t>();
-            res.ins = kr->GetValue(1, 0).GetValue<int64_t>();
-            res.upd = kr->GetValue(2, 0).GetValue<int64_t>();
+            res.del += kr->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>();
+            res.ins = kr->Collection().GetRows().GetValue(1, 0).GetValue<int64_t>();
+            res.upd = kr->Collection().GetRows().GetValue(2, 0).GetValue<int64_t>();
         }
     }
 
@@ -1644,7 +1712,7 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
         auto rq = con.Query("SELECT nextval('_erpl_rev_run_seq')");
         if (rq->HasError() || rq->RowCount() == 0)
             throw std::runtime_error("CDC: cannot allocate a run id: " + rq->GetError());
-        run_id = rq->GetValue(0, 0).GetValue<int64_t>();
+        run_id = rq->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>();
     }
 
     std::string log_sql, log_del_sql;
@@ -1658,7 +1726,7 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
                             "WHERE target=" + SqlLit(target) +
                             " AND coalesce(log_enabled,false)");
         const bool want_log = !le->HasError() && le->RowCount() > 0 &&
-                              le->GetValue(0, 0).GetValue<int64_t>() > 0;
+                              le->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>() > 0;
         if (want_log) {
             // The SAME name the watermark path uses. Built by hand here, these
             // diverged for any target whose name is not already a clean

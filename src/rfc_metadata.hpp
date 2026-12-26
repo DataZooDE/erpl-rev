@@ -5,7 +5,7 @@
 // description, so each handle is built once and cached in static storage.
 #pragma once
 
-#include "sapnwrfc.h"
+#include "erpl_sapnwrfc.hpp"
 
 namespace erpl_rev {
 

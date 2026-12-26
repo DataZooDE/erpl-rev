@@ -25,7 +25,7 @@ LatencyStats GetLatencyStats(duckdb::Connection &con, const std::string &target,
 
     auto exists = con.Query("SELECT count(*) FROM duckdb_tables() WHERE table_name=" + Lit(log));
     if (exists->HasError() || exists->RowCount() == 0 ||
-        exists->GetValue(0, 0).GetValue<int64_t>() == 0)
+        exists->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>() == 0)
         return s;   // never logged: no samples, which is NOT zero latency
 
     // A row with no source change time -- a snapshot or full-load row -- is
@@ -53,7 +53,7 @@ LatencyStats GetLatencyStats(duckdb::Connection &con, const std::string &target,
     {
         auto k = con.Query("SELECT keys FROM _erpl_rev_delta_state WHERE target=" + Lit(target));
         if (!k->HasError() && k->RowCount() > 0) {
-            const auto keys = k->GetValue(0, 0).ToString();
+            const auto keys = k->Collection().GetRows().GetValue(0, 0).ToString();
             std::string cur;
             for (char c : keys + ",") {
                 if (c == ',') {
@@ -83,11 +83,11 @@ LatencyStats GetLatencyStats(duckdb::Connection &con, const std::string &target,
         "count(*) FILTER (WHERE _op='D') FROM " + per_change);
     if (r->HasError() || r->RowCount() == 0) return s;
 
-    s.samples = r->GetValue(0, 0).GetValue<int64_t>();
+    s.samples = r->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>();
     if (s.samples == 0) return s;
 
     auto num = [&](duckdb::idx_t c) {
-        return r->GetValue(c, 0).IsNull() ? 0.0 : r->GetValue(c, 0).GetValue<double>();
+        return r->Collection().GetRows().GetValue(c, 0).IsNull() ? 0.0 : r->Collection().GetRows().GetValue(c, 0).GetValue<double>();
     };
     s.has_data = true;
     s.mean = num(1);
@@ -96,9 +96,9 @@ LatencyStats GetLatencyStats(duckdb::Connection &con, const std::string &target,
     s.p99 = num(4);
     s.min = num(5);
     s.max = num(6);
-    s.inserts = r->GetValue(7, 0).GetValue<int64_t>();
-    s.updates = r->GetValue(8, 0).GetValue<int64_t>();
-    s.deletes = r->GetValue(9, 0).GetValue<int64_t>();
+    s.inserts = r->Collection().GetRows().GetValue(7, 0).GetValue<int64_t>();
+    s.updates = r->Collection().GetRows().GetValue(8, 0).GetValue<int64_t>();
+    s.deletes = r->Collection().GetRows().GetValue(9, 0).GetValue<int64_t>();
     return s;
 }
 
