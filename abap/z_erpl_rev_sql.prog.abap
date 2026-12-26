@@ -52,7 +52,7 @@ SELECTION-SCREEN BEGIN OF LINE.
 SELECTION-SCREEN END OF LINE.
 
 INITIALIZATION.
-  c_rfcd = 'erpl-rev server (destination)'.
+  c_rfcd = 'erpl-rev server'.
   b_exec = 'Execute DuckDB SQL'.
   b_gen  = 'Generate ABAP snippet'.
   c_demo = 'Examples'.
@@ -162,7 +162,7 @@ AT SELECTION-SCREEN.
 *&---------------------------------------------------------------------*
 AT SELECTION-SCREEN OUTPUT.
   " Which server: shown only where there is a choice.
-  IF p_rfcd = 'ERPL_REV' AND zcl_erpl_rev_util=>has_several_servers( ) = abap_false.
+  IF p_rfcd = 'ERPL_REV' AND zcl_erpl_rev_util=>has_other_servers( ) = abap_false.
     LOOP AT SCREEN.
       IF screen-group1 = 'RFC'.
         screen-active = '0'.

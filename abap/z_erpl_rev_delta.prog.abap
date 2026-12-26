@@ -86,7 +86,7 @@ SELECTION-SCREEN END OF BLOCK sch.
 
 INITIALIZATION.
   t_run   = 'Run delta now'.
-  c_rfcd  = 'erpl-rev server (destination)'.
+  c_rfcd  = 'erpl-rev server'.
   c_tgt   = 'Target (one table)'.
   c_tgt2  = 'Blank = run every DUE target; or name one to run it now (ignores cadence).'.
   c_once  = 'One tick, then stop  (the job step for periodic delta)'.
@@ -104,7 +104,7 @@ INITIALIZATION.
 " The loop interval/duration only apply to "Keep ticking".
 AT SELECTION-SCREEN OUTPUT.
   " Which server: shown only where there is a choice.
-  IF p_rfcd = 'ERPL_REV' AND zcl_erpl_rev_util=>has_several_servers( ) = abap_false.
+  IF p_rfcd = 'ERPL_REV' AND zcl_erpl_rev_util=>has_other_servers( ) = abap_false.
     LOOP AT SCREEN.
       IF screen-group1 = 'RFC'.
         screen-active = '0'.

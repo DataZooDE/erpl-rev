@@ -35,11 +35,11 @@ SELECTION-SCREEN END OF LINE.
 DATA gv_instance TYPE string.
 
 INITIALIZATION.
-  c_rfcd = 'erpl-rev server (destination)'.
+  c_rfcd = 'erpl-rev server'.
 
 AT SELECTION-SCREEN OUTPUT.
   " Which server: shown only where there is a choice.
-  IF p_rfcd = 'ERPL_REV' AND zcl_erpl_rev_util=>has_several_servers( ) = abap_false.
+  IF p_rfcd = 'ERPL_REV' AND zcl_erpl_rev_util=>has_other_servers( ) = abap_false.
     LOOP AT SCREEN.
       IF screen-group1 = 'RFC'.
         screen-active = '0'.

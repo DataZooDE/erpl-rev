@@ -46,8 +46,8 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
     "! aRFC end-of-task callback of probe_server. Not for external use.
     CLASS-METHODS on_ping IMPORTING p_task TYPE clike.
 
-    "! More than one erpl-rev destination in this system?
-    CLASS-METHODS has_several_servers
+    "! An erpl-rev destination besides ERPL_REV?
+    CLASS-METHODS has_other_servers
       RETURNING VALUE(rv) TYPE abap_bool.
 
     "! aRFC end-of-task callback for the ingest pipeline (must be public for
@@ -596,11 +596,11 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     rv = |{ gv_dest }_{ iv_what }|.
   ENDMETHOD.
 
-  METHOD has_several_servers.
+  METHOD has_other_servers.
     DATA lv_n TYPE i.
     SELECT COUNT(*) FROM rfcdes
-      WHERE rfcdest LIKE 'ERPL/_REV%' ESCAPE '/' AND rfctype = 'T' INTO @lv_n.
-    rv = xsdbool( lv_n > 1 ).
+      WHERE rfcdest LIKE 'ERPL/_REV/_%' ESCAPE '/' AND rfctype = 'T' INTO @lv_n.
+    rv = xsdbool( lv_n > 0 ).
   ENDMETHOD.
 
   METHOD probe_server.

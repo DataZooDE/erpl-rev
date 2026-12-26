@@ -263,7 +263,7 @@ INITIALIZATION.
   c_kt     = 'Table in attached catalog'.
   c_dest   = 'Destination (path / ref)'.
   c_part   = 'Parquet partition by'.
-  c_rfcd   = 'erpl-rev server (destination)'.
+  c_rfcd   = 'erpl-rev server'.
   t_dlt    = 'Delta (incremental) + periodic schedule'.
   c_dlt    = 'Register as delta target'.
   c_dmeth  = 'Method (F1 = explain)'.
@@ -333,7 +333,7 @@ AT SELECTION-SCREEN ON HELP-REQUEST FOR p_dcad.
 AT SELECTION-SCREEN ON HELP-REQUEST FOR p_dsch.
   PERFORM help USING 'Run it automatically (background job)'
     'Install (or re-time) ONE SAP background job that wakes every "Refresh interval" and runs all DUE delta targets.'
-    ' It is the supported way to run delta on a schedule - monitor/stop it in SM37 (job <server>_DELTA).'
+    ' It is the supported way to run delta on a schedule - monitor/stop it in SM37 (job ERPL_REV_DELTA, or <server>_DELTA).'
     ' Off = run delta by hand (report Z_ERPL_REV_DELTA).'.
 AT SELECTION-SCREEN ON HELP-REQUEST FOR p_cdc.
   PERFORM help USING 'Capture physical deletes (trigger CDC)'
@@ -360,7 +360,7 @@ AT SELECTION-SCREEN.
 * still blank, so a manual override sticks).
 AT SELECTION-SCREEN OUTPUT.
   " Which server: shown only where there is a choice.
-  IF p_rfcd = 'ERPL_REV' AND zcl_erpl_rev_util=>has_several_servers( ) = abap_false.
+  IF p_rfcd = 'ERPL_REV' AND zcl_erpl_rev_util=>has_other_servers( ) = abap_false.
     LOOP AT SCREEN.
       IF screen-group1 = 'RFC'.
         screen-active = '0'.

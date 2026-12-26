@@ -199,3 +199,19 @@ TEST_CASE("abap: the periodic job of a deleted destination stops", "[destination
     CHECK(delta.find("use_destination( p_rfcd )") == use);
     CHECK(delta.find("use_destination(", use + 1) == std::string::npos);
 }
+
+TEST_CASE("abap: the server field is offered when there is another server, and its label fits",
+          "[destination][abap]") {
+    for (const char *name : {"Z_ERPL_REV_REPLICATE", "Z_ERPL_REV_DELTA", "Z_ERPL_REV_DAEMON",
+                             "Z_ERPL_REV_SQL"}) {
+        INFO(name);
+        const std::string code = Source(name);
+        std::smatch width, text;
+        REQUIRE(std::regex_search(code, width, std::regex(R"(COMMENT 1\((\d+)\) c_rfcd\b)")));
+        REQUIRE(std::regex_search(code, text, std::regex(R"(\bc_rfcd\s*=\s*'([^']*)')")));
+        CHECK(text[1].length() <= std::stoi(width[1]));
+    }
+    const std::string other = Method("ZCL_ERPL_REV_UTIL", "has_other_servers");
+    CHECK(Has(other, "LIKE 'ERPL/_REV/_%'"));
+    CHECK(Has(other, "lv_n > 0"));
+}

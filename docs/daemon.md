@@ -36,8 +36,9 @@ needs no `S_DEVELOP` and no generated ABAP.
 
 ## One daemon per server
 
-The reports have the field **erpl-rev server (destination)**, shown when the
-system has more than one. Each server has its own jobs: `<destination>_DAEMON`,
+The reports have the field **erpl-rev server**, shown when the
+system has a destination besides `ERPL_REV`. Each server has its own jobs:
+`<destination>_DAEMON`,
 `<destination>_CYCLE` and the periodic `<destination>_DELTA`, so `ERPL_REV` keeps
 the names it always had. The periodic job finds its server in its own name. Do
 not rename it, and remove it before you delete its destination. A job left behind
