@@ -119,7 +119,7 @@ file stops too, and creates no file.
 
 `--dry-run` and `--print-abap` take the name you give. Without one they ask the
 server or the database file, as the command itself would. They contact no SAP
-system and create no file.
+system, queue no command, and create or change no file.
 
 Never start two servers under one program ID: the gateway spreads the calls over
 both, and loads fail or land in the wrong database. Every load, cycle, queued
