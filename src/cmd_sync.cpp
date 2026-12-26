@@ -318,6 +318,26 @@ bool DriverAvailable(const Options &o) {
     return cached == 1;
 }
 
+// ZCL_ERPL_REV_CLIDRV takes no parameter, so for another server than ERPL_REV a
+// temporary class names it and drains its queue. That needs S_DEVELOP.
+adt::Result RunDriver(const Options &o) {
+    if (o.destination.empty() || o.destination == cli::kDefaultDestination)
+        return adt::RunClass(cli::ToAdtConn(o), "ZCL_ERPL_REV_CLIDRV");
+    const std::string nonce = abapgen::MakeNonce();
+    abapgen::TempClassrun cls(cli::ToAdtConn(o), "D", nonce, o.keep_generated);
+    adt::Result r;
+    std::string err = cls.Deploy(abapgen::RenderQueueDriver(o.destination, nonce));
+    if (err.empty()) err = cls.Run(r.output);
+    if (!err.empty()) {
+        r.exit_code = 1;
+        r.output = err + " (for " + o.destination + " the ABAP objects must be of this version "
+                   "and the user needs S_DEVELOP)";
+    } else {
+        r.exit_code = 0;
+    }
+    return r;
+}
+
 // Queue a command, then get it executed: ask the driver to run now if we may,
 // otherwise leave it for the periodic heartbeat. Reports which happened,
 // because "queued, the job will pick it up within a minute" is a different
@@ -333,19 +353,21 @@ int RunViaDriver(Options &o, const std::string &verb, const std::string &params)
     if (o.queue_only) {
         // Deliberately no SAP call: this is the path for a caller with no SAP
         // authorisation at all.
-        std::printf("Queued as command %lld. The periodic ERPL_REV_DELTA job will run it.\n"
+        std::printf("Queued as command %lld. The periodic %s job will run it.\n"
                     "  erpl-rev sql \"SELECT status, result, error FROM _erpl_rev_cli_cmd "
-                    "WHERE cmd_id = %lld\"\n", id, id);
+                    "WHERE cmd_id = %lld\"\n",
+                    id, cli::JobName(o.destination, "DELTA").c_str(), id);
         return 3;   // queued; the outcome is not known yet
     }
 
-    auto r = adt::RunClass(cli::ToAdtConn(o), "ZCL_ERPL_REV_CLIDRV");
+    auto r = RunDriver(o);
     if (!r.ok()) {
         std::printf("Queued as command %lld. Could not run the driver directly\n"
                     "  (%s),\n"
-                    "  so the periodic ERPL_REV_DELTA job will pick it up. Watch it with:\n"
+                    "  so the periodic %s job will pick it up. Watch it with:\n"
                     "    erpl-rev sql \"SELECT * FROM _erpl_rev_cli_cmd WHERE cmd_id = %lld\"\n",
-                    id, r.output.substr(0, 120).c_str(), id);
+                    id, r.output.substr(0, 200).c_str(),
+                    cli::JobName(o.destination, "DELTA").c_str(), id);
         return 3;   // queued, outcome not yet known
     }
 
@@ -545,7 +567,7 @@ static int SyncCreate(Options &o, const std::string &target) {
         return RunViaDriver(o, "sync_register", j);
     }
     const std::string nonce = abapgen::MakeNonce();
-    const std::string src = abapgen::RenderSyncRegister(st, nonce);
+    const std::string src = abapgen::RenderSyncRegister(st, nonce, o.destination);
     if (o.print_abap) { std::fputs(src.c_str(), stdout); return 0; }
     if (o.dry_run) {
         // Configuration syntax only: whether the SAP source exists is proven
@@ -595,7 +617,7 @@ static int SyncRun(Options &o, const std::string &target) {
                             BuildParams({{"target", target}, {"load_type", load_type}}));
     }
     const std::string nonce = abapgen::MakeNonce();
-    const std::string src = abapgen::RenderSyncRun(target, nonce);
+    const std::string src = abapgen::RenderSyncRun(target, nonce, o.destination);
     if (o.print_abap) { std::fputs(src.c_str(), stdout); return 0; }
     if (o.dry_run) {
         std::printf("Would run %s.\n",
@@ -631,6 +653,7 @@ static int SyncSchedule(Options &o) {
         return 2;
     }
     const long long minutes = every.empty() ? 1 : std::atoll(every.c_str());
+    const std::string job = cli::JobName(o.destination, "DELTA");
 
     if (!o.print_abap && !o.dry_run && (o.queue_only || DriverAvailable(o))) {
         if (const int rc = ConsentGate(o, std::string(remove ? "Remove" : "Install") +
@@ -641,11 +664,11 @@ static int SyncSchedule(Options &o) {
         return RunViaDriver(o, "schedule", j);
     }
     const std::string nonce = abapgen::MakeNonce();
-    const std::string src = abapgen::RenderSchedule(minutes, remove, nonce);
+    const std::string src = abapgen::RenderSchedule(minutes, remove, nonce, o.destination);
     if (o.print_abap) { std::fputs(src.c_str(), stdout); return 0; }
     if (o.dry_run) {
-        std::printf("Would %s the periodic job ERPL_REV_DELTA%s.\n",
-                    remove ? "remove" : "install",
+        std::printf("Would %s the periodic job %s%s.\n",
+                    remove ? "remove" : "install", job.c_str(),
                     remove ? "" : (" every " + std::to_string(minutes) + " min").c_str());
         return 0;
     }
@@ -670,21 +693,21 @@ static int SyncSchedule(Options &o) {
 
     const std::string qn = abapgen::MakeNonce();
     std::string qout;
-    if (const int rc = RunGenerated(o, "Q", abapgen::RenderJobCheck(qn), qn, qout))
+    if (const int rc = RunGenerated(o, "Q", abapgen::RenderJobCheck(qn, o.destination), qn, qout))
         return rc;
     const long long jobs = std::atoll(abapgen::ResultField(qout, qn, "jobs").c_str());
 
     if (remove && jobs == 0) { std::printf("Periodic job removed.\n"); return 0; }
     if (!remove && jobs >= 1) {
-        std::printf("Periodic job ERPL_REV_DELTA is scheduled (every %lld min).\n", minutes);
+        std::printf("Periodic job %s is scheduled (every %lld min).\n", job.c_str(), minutes);
         return 0;
     }
     std::fprintf(stderr,
         "erpl-rev sync schedule: the job was submitted but SAP still reports %lld\n"
-        "  periodic ERPL_REV_DELTA job(s) — the scheduling step did not take effect.\n"
+        "  periodic %s job(s) — the scheduling step did not take effect.\n"
         "  Check SM37 for an aborted ERPLCLI_* job, or do it from the GUI:\n"
         "  SE38 -> Z_ERPL_REV_DELTA -> %s.\n",
-        jobs, remove ? "p_unsch" : "p_sched + p_min");
+        jobs, job.c_str(), remove ? "p_unsch" : "p_sched + p_min");
     return 1;
 }
 
@@ -1002,6 +1025,7 @@ int RunReplicate(Options o) {
     cli::ResolveConn(o, cfg, !o.queue_only && !o.non_interactive && cli::IsTty());
 
     abapgen::ReplicateParams p;
+    p.destination = o.destination;
     p.table       = Field(o, "--table");
     p.target      = Field(o, "--target");
     p.columns     = Field(o, "--columns");

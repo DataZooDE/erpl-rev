@@ -31,6 +31,8 @@ struct ReplicateParams {
     long long jobs = 0;
     std::string target_kind = "duckdb";   // duckdb | parquet | table
     std::string dest, partition_by;
+    // The server the load goes to; empty = ERPL_REV.
+    std::string destination;
 };
 
 // One delta target, as zcl_erpl_rev_delta=>register takes it.
@@ -91,14 +93,22 @@ std::vector<RegisterField> RegisterFields(const SyncState &s);
 // Each renderer returns complete, deployable ABAP with `nonce` woven into its
 // result lines. They throw UnsafeValue if any parameter cannot be embedded.
 std::string RenderReplicate(const ReplicateParams &p, const std::string &nonce);
-std::string RenderSyncRegister(const SyncState &s, const std::string &nonce);
-std::string RenderSyncRun(const std::string &target, const std::string &nonce);
-std::string RenderSchedule(long long minutes, bool remove, const std::string &nonce);
+// `destination` is the server; for ERPL_REV (or empty) the text is the one a
+// single server always got. For another one the class first calls
+// use_destination, which ABAP older than this does not have.
+std::string RenderSyncRegister(const SyncState &s, const std::string &nonce,
+                               const std::string &destination = "");
+std::string RenderSyncRun(const std::string &target, const std::string &nonce,
+                          const std::string &destination = "");
+std::string RenderSchedule(long long minutes, bool remove, const std::string &nonce,
+                           const std::string &destination = "");
+// ZCL_ERPL_REV_CLIDRV for another server: it cannot be told which by itself.
+std::string RenderQueueDriver(const std::string &destination, const std::string &nonce);
 
 // Counts the periodic ERPL_REV_DELTA jobs actually present in TBTCO. Scheduling
 // happens in a background job, so "submitted" is not evidence that anything was
 // scheduled -- this is what turns it into evidence.
-std::string RenderJobCheck(const std::string &nonce);
+std::string RenderJobCheck(const std::string &nonce, const std::string &destination = "");
 
 // ---------------------------------------------------------------------------
 // Deploying one of them

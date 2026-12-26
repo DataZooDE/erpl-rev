@@ -307,3 +307,30 @@ TEST_CASE("one server: the generated ABAP is the text of before", "[abapgen][des
         CHECK(text == Stored(name));
     }
 }
+
+TEST_CASE("another server: every generated program names it", "[abapgen][destination]") {
+    ReplicateParams p;
+    p.table = "T006";
+    p.target = "t006";
+    p.destination = "ERPL_REV_QA";
+    SyncState s;
+    s.target = "t006";
+    const std::string n = "0123456789", qa = "ERPL_REV_QA";
+    // Old ABAP has no use_destination: these then do not activate, instead of
+    // quietly working for ERPL_REV.
+    const std::string take = "zcl_erpl_rev_util=>use_destination( `ERPL_REV_QA` )";
+    for (const std::string &text :
+         {RenderReplicate(p, n), RenderSyncRegister(s, n, qa), RenderSyncRun("t006", n, qa),
+          RenderSchedule(5, false, n, qa), RenderQueueDriver(qa, n)}) {
+        INFO(text);
+        CHECK_THAT(text, ContainsSubstring(take));
+        CHECK(text.find("$ERPL_") == std::string::npos);
+    }
+    CHECK_THAT(RenderReplicate(p, n), ContainsSubstring("WITH p_rfcd   = `ERPL_REV_QA`"));
+    CHECK_THAT(RenderSchedule(5, true, n, qa), ContainsSubstring("WITH p_rfcd  = `ERPL_REV_QA`"));
+    CHECK_THAT(RenderJobCheck(n, qa), ContainsSubstring("jobname = 'ERPL_REV_QA_DELTA'"));
+    CHECK_THAT(RenderQueueDriver(qa, n),
+               ContainsSubstring("CLASS ZCL_ERPL_REV_CLI_D0123456789 DEFINITION") &&
+                   ContainsSubstring("zcl_erpl_rev_clidrv=>drain( )") &&
+                   ContainsSubstring("ERPL-DRV count="));
+}
