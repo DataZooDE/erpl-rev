@@ -142,6 +142,10 @@ std::string ResolveProgramId(const std::string &flag_pid, const std::string &fla
                              const std::string &env_pid, const std::string &env_dest,
                              const std::string &cfg_pid);
 
+// The database file of a server that is not given one, so that two servers in
+// one folder do not take the same: erpl-rev.duckdb, erpl-rev-ERPL_REV_QA.duckdb.
+std::string DefaultDbPath(const std::string &destination);
+
 // The background job of this server: ERPL_REV_DELTA, ERPL_REV_QA_DAEMON, ...
 std::string JobName(const std::string &destination, const std::string &what);
 

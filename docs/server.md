@@ -7,10 +7,15 @@ file open. Everything else — the CLI, the ABAP reports — talks to it or to t
 
 ```
 ./erpl-rev.duckdb
+./erpl-rev-ERPL_REV_QA.duckdb     # a server with the destination ERPL_REV_QA
 ```
 
 A plain DuckDB file, in the working directory unless you say otherwise with
 `--db` (or `ERPL_REV_DB_PATH`). `--db :memory:` throws it away on exit.
+
+A file belongs to the server that used it. A server with another name refuses to
+start on it. If it is a copy that you made on purpose, take the old name out
+first: `erpl-rev sql --db <file> --destination <old name> "DROP VIEW erpl_rev_server"`.
 
 Three ways to read it:
 

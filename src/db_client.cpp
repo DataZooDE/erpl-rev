@@ -75,22 +75,40 @@ Endpoint Detect(const std::string &db_flag, const std::string &quack_url_flag,
 
     e.kind = Endpoint::Kind::LocalFile;
     e.db_path = cli::Env("ERPL_REV_DB_PATH");
-    if (e.db_path.empty()) e.db_path = "erpl-rev.duckdb";
+    if (e.db_path.empty()) e.db_path = cli::DefaultDbPath(destination);
     e.why = "opening " + e.db_path + " directly (no server running)";
     return e;
 }
 
+namespace {
+
+std::string NameIn(const QueryResult &r) {
+    return json::ParseRows("[" + r.rows.at(0) + "]").at(0).at(0).value;
+}
+
+} // namespace
+
 void WriteServerView(DuckDbBridge &db, const std::string &destination,
                      const std::string &program_id) {
+    std::string other;
+    try {
+        other = NameIn(db.Query("SELECT destination FROM erpl_rev_server"));
+    } catch (const std::exception &) {
+        // No view: a new database, or one of an older server.
+    }
+    if (!other.empty() && other != destination)
+        throw std::runtime_error(
+            "This database belongs to the server " + other + ". Give " + destination +
+            " its own file with --db (or ERPL_REV_DB_PATH). If it is a copy that you made on "
+            "purpose, take the old name out first: erpl-rev sql --db <file> --destination " +
+            other + " \"DROP VIEW erpl_rev_server\"");
     db.Execute("CREATE OR REPLACE VIEW erpl_rev_server AS SELECT " + SqlLiteral(destination) +
                " AS destination, " + SqlLiteral(program_id) + " AS program_id");
 }
 
 std::string ServerDestination(Db &db) {
     try {
-        const auto parsed = json::ParseRows(
-            "[" + db.Query("SELECT destination FROM erpl_rev_server").rows.at(0) + "]");
-        return parsed.at(0).at(0).value;
+        return NameIn(db.Query("SELECT destination FROM erpl_rev_server"));
     } catch (const std::exception &) {
         return cli::kDefaultDestination;
     }

@@ -117,7 +117,9 @@ idempotent — it best-effort drops any leftover objects first, so it is safe to
 [Another server](server.md#a-second-server-at-the-same-sap-system) names its
 objects `ZCD_<destination>__<source>` (`ZCD_ERPL_REV_QA__MARA_LOG`), so the same
 table can be captured by both. Every change of that table is then written twice.
-A database copied from another server still names that server's triggers: run
+A database copied from another server still carries its name. Take it out first
+(`erpl-rev sql --db <file> --destination <old name> "DROP VIEW erpl_rev_server"`),
+or this server does not start. The copy also names the other server's triggers: run
 `cdc provision` again, with `--destination` of this server and the same `--mode`.
 To tear a target down in ABAP, choose the server first:
 

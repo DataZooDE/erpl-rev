@@ -576,3 +576,30 @@ TEST_CASE("destination: a preview shows the server the command would use", "[cli
         CHECK(c.Empty());
     }
 }
+
+TEST_CASE("destination: a server never takes the database of another one", "[cli][destination]") {
+    TempHome home;
+    erpl_rev::DuckDbBridge db((home.path() / "d.duckdb").string());
+    auto names = [&] { return db.Query("SELECT destination FROM erpl_rev_server").rows.at(0); };
+    // A database without the view is fine, and so is the same name again.
+    erpl_rev::dbc::WriteServerView(db, "ERPL_REV", "ERPL_REV");
+    erpl_rev::dbc::WriteServerView(db, "ERPL_REV", "ERPL_REV");
+    CHECK_THROWS_WITH(erpl_rev::dbc::WriteServerView(db, "ERPL_REV_QA", "ERPL_REV_QA"),
+                      ContainsSubstring("belongs to the server ERPL_REV. Give ERPL_REV_QA its own "
+                                        "file with --db") &&
+                          ContainsSubstring("DROP VIEW erpl_rev_server"));
+    CHECK_THAT(names(), ContainsSubstring("\"ERPL_REV\""));
+    db.Execute("DROP VIEW erpl_rev_server");
+    erpl_rev::dbc::WriteServerView(db, "ERPL_REV_QA", "ERPL_REV_QA");
+    CHECK_THAT(names(), ContainsSubstring("ERPL_REV_QA"));
+}
+
+TEST_CASE("destination: each server has its own default file", "[cli][destination]") {
+    CHECK(DefaultDbPath("ERPL_REV") == "erpl-rev.duckdb");
+    CHECK(DefaultDbPath("ERPL_REV_QA") == "erpl-rev-ERPL_REV_QA.duckdb");
+    EnvGuard env;
+    env.Unset("ERPL_REV_DB_PATH");
+    TempHome home;
+    CHECK(erpl_rev::dbc::Detect("", "", "", "ERPL_REV_QA").db_path ==
+          "erpl-rev-ERPL_REV_QA.duckdb");
+}

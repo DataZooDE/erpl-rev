@@ -179,8 +179,10 @@ void PrintHelp() {
         "                           quack:0.0.0.0:9494 to expose beyond loopback.\n"
         "  --quack-token <token>    Pin the quack client auth token (implies --quack);\n"
         "                           default: quack generates a random one.\n"
-        "  --db <path>              DuckDB file (default erpl-rev.duckdb);\n"
-        "                           pass :memory: for a throwaway in-memory DB.\n"
+        "  --db <path>              DuckDB file (default erpl-rev.duckdb, for another\n"
+        "                           server erpl-rev-<destination>.duckdb); pass :memory:\n"
+        "                           for a throwaway in-memory DB. A file that belongs to\n"
+        "                           another server is refused.\n"
         "  --init-sql <sql>         DuckDB SQL run once at boot on a GLOBAL connection\n"
         "                           (INSTALL/LOAD, CREATE SECRET, ATTACH external\n"
         "                           catalogs) so replication can publish to parquet/\n"
@@ -592,7 +594,8 @@ int main(int argc, char **argv) {
     // --db / ERPL_REV_DB_PATH; pass ":memory:" (e.g. `make run-mem`) for a
     // throwaway in-memory DB.
     std::string db_path =
-        cli.db_set ? cli.db_path : Env("ERPL_REV_DB_PATH", "erpl-rev.duckdb");
+        cli.db_set ? cli.db_path
+                   : Env("ERPL_REV_DB_PATH", cli::DefaultDbPath(destination).c_str());
     if (db_path == ":memory:") db_path.clear();   // empty path => in-memory engine
 
     // Boot init SQL precedence: --init-file > --init-sql > env ERPL_REV_DUCKDB_INIT

@@ -372,6 +372,11 @@ std::string ResolveProgramId(const std::string &flag_pid, const std::string &fla
     return cfg_pid.empty() ? kDefaultDestination : cfg_pid;
 }
 
+std::string DefaultDbPath(const std::string &destination) {
+    if (destination.empty() || destination == kDefaultDestination) return "erpl-rev.duckdb";
+    return "erpl-rev-" + destination + ".duckdb";
+}
+
 std::string JobName(const std::string &destination, const std::string &what) {
     return (destination.empty() ? std::string(kDefaultDestination) : destination) + "_" + what;
 }

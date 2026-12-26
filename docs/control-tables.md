@@ -128,8 +128,9 @@ disagree about whether a target is healthy. The per-target change logs
 ## The server's name
 
 The view `erpl_rev_server(destination, program_id)` says which server last started
-on this database. Commands read it to find their server. A database from before
-has no view and counts as `ERPL_REV`.
+on this database. Commands read it to find their server. A server with another
+name refuses to start on the database until the view is dropped. A database from
+before has no view and counts as `ERPL_REV`.
 
 ## Naming
 
