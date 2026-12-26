@@ -442,6 +442,12 @@ std::string TempClassrun::DeleteHint() const {
            " object delete /sap/bc/adt/oo/classes/" + Lower(name_);
 }
 
+std::string ActivationHint(const std::string &source) {
+    if (source.find("=>use_destination(") == std::string::npos) return {};
+    return "The ABAP objects in SAP may be older and know only ERPL_REV. Upgrade them first "
+           "(erpl-rev setup). ";
+}
+
 std::string TempClassrun::Deploy(const std::string &source) {
     auto r = adt::CreateObject(conn_, "CLAS/OC", name_, "$TMP",
                                "erpl-rev CLI (temporary)");
@@ -466,8 +472,9 @@ std::string TempClassrun::Deploy(const std::string &source) {
     auto w = adt::WriteSource(conn_, name_, file.string());
     std::filesystem::remove(file, ec);
     if (!adt::ActivationSucceeded(w)) {
-        return "the generated ABAP did not activate. Run the same command with "
-               "--print-abap to see it.\n" + w.output.substr(0, 800);
+        return ActivationHint(source) +
+               std::string("the generated ABAP did not activate. Run the same command with "
+               "--print-abap to see it.\n") + w.output.substr(0, 800);
     }
     return {};
 }

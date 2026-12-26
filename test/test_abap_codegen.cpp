@@ -334,3 +334,9 @@ TEST_CASE("another server: every generated program names it", "[abapgen][destina
                    ContainsSubstring("zcl_erpl_rev_clidrv=>drain( )") &&
                    ContainsSubstring("ERPL-DRV count="));
 }
+
+TEST_CASE("another server: ABAP older than it is named as the likely reason", "[abapgen][destination]") {
+    CHECK_THAT(ActivationHint(RenderSyncRun("t006", "0123456789", "ERPL_REV_QA")),
+               ContainsSubstring("older and know only ERPL_REV. Upgrade them first"));
+    CHECK(ActivationHint(RenderSyncRun("t006", "0123456789")).empty());
+}

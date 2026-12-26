@@ -19,6 +19,9 @@ Group=erpl
 
 # Gateway / registration (match the reginfo allow-list)
 Environment=ERPL_REV_PROGRAM_ID=ERPL_REV
+# A second server at the same SAP system: a unit of its own, this line instead of
+# the one above, and its own database file. See docs/server.md.
+#Environment=ERPL_REV_DESTINATION=ERPL_REV_QA
 Environment=ERPL_REV_GWHOST=sapgw.example.corp
 Environment=ERPL_REV_GWSERV=sapgw00
 Environment=ERPL_REV_DB_PATH=/var/lib/erpl/erpl-rev.duckdb

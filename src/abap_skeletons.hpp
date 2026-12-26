@@ -119,6 +119,10 @@ std::string RenderJobCheck(const std::string &nonce, const std::string &destinat
 // Deploying one of them
 // ---------------------------------------------------------------------------
 
+// Said when a generated class does not activate: only a program for another
+// server calls use_destination, which older ABAP does not have.
+std::string ActivationHint(const std::string &source);
+
 // Creates a uniquely-named class in $TMP, activates it, and deletes it again
 // when it goes out of scope -- on every path, including an exception.
 //
