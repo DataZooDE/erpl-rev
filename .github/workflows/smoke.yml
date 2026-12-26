@@ -45,16 +45,18 @@ jobs:
           RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
         run: |
           if [ "${{ github.event_name }}" = "workflow_run" ]; then
-            # Only validate a successful release build that built a version tag.
-            if [ "$RUN_CONCLUSION" != "success" ]; then
-              echo "Release build concluded '$RUN_CONCLUSION' (not success); skipping."
-              echo "tag=" >> "$GITHUB_OUTPUT"; exit 0
-            fi
             case "$RUN_BRANCH" in
               v*) TAG="$RUN_BRANCH" ;;
               *)  echo "Release build ref '$RUN_BRANCH' is not a version tag; skipping."
                   echo "tag=" >> "$GITHUB_OUTPUT"; exit 0 ;;
             esac
+            # A release build can fail after it has published, as v2026.12.26 did
+            # in its Docker job. What is published gets checked either way.
+            if [ "$RUN_CONCLUSION" != "success" ] \
+               && ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "Release build concluded '$RUN_CONCLUSION' and published nothing; skipping."
+              echo "tag=" >> "$GITHUB_OUTPUT"; exit 0
+            fi
           else
             TAG="$INPUT_TAG"
             if [ -z "$TAG" ]; then
@@ -73,7 +75,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest,  archive: erpl-rev-linux-amd64.tar.gz,  bin: erpl-rev-linux-amd64 }
+          - { os: ubuntu-24.04,   archive: erpl-rev-linux-amd64.tar.gz,  bin: erpl-rev-linux-amd64 }
           - { os: macos-15,       archive: erpl-rev-macos-arm64.tar.gz,  bin: erpl-rev-macos-arm64 }
           - { os: windows-latest, archive: erpl-rev-windows-amd64.zip,   bin: erpl-rev-windows-amd64.exe }
     steps:
