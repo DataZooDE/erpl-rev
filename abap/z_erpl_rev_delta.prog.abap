@@ -130,7 +130,8 @@ AT SELECTION-SCREEN ON HELP-REQUEST FOR p_min.
 
 START-OF-SELECTION.
   " The periodic job starts this report without values: it finds its server in
-  " its own name, <destination>_DELTA.
+  " its own name, <destination>_DELTA. A job with the name of a server works
+  " for that server or not at all.
   IF sy-batch = abap_true AND p_rfcd = 'ERPL_REV'.
     DATA lv_own TYPE tbtcm-jobname.
     CALL FUNCTION 'GET_JOB_RUNTIME_INFO'
@@ -138,12 +139,8 @@ START-OF-SELECTION.
       EXCEPTIONS OTHERS = 1.
     IF sy-subrc = 0.
       DATA(lv_name) = condense( CONV string( lv_own ) ).
-      IF lv_name CP '*_DELTA'.
-        DATA(lv_of) = substring( val = lv_name len = strlen( lv_name ) - 6 ).
-        " A job of this name that belongs to no destination stays at ERPL_REV.
-        IF zcl_erpl_rev_util=>use_destination( lv_of ) IS INITIAL.
-          p_rfcd = lv_of.
-        ENDIF.
+      IF lv_name CP 'ERPL_REV_*_DELTA'.
+        p_rfcd = substring( val = lv_name len = strlen( lv_name ) - 6 ).
       ENDIF.
     ENDIF.
   ENDIF.

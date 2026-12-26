@@ -190,3 +190,12 @@ TEST_CASE("abap: after a refused destination the session has no server", "[desti
     CHECK(set == use.find("gv_dest = "));
     CHECK(set < use.find("rv_error ="));
 }
+
+TEST_CASE("abap: the periodic job of a deleted destination stops", "[destination][abap]") {
+    const std::string delta = Source("Z_ERPL_REV_DELTA");
+    CHECK(Has(delta, "lv_name CP 'ERPL_REV_*_DELTA'"));
+    const auto use = delta.find("use_destination(");
+    REQUIRE(use != std::string::npos);
+    CHECK(delta.find("use_destination( p_rfcd )") == use);
+    CHECK(delta.find("use_destination(", use + 1) == std::string::npos);
+}

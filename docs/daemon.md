@@ -40,7 +40,8 @@ The reports have the field **erpl-rev server (destination)**, shown when the
 system has more than one. Each server has its own jobs: `<destination>_DAEMON`,
 `<destination>_CYCLE` and the periodic `<destination>_DELTA`, so `ERPL_REV` keeps
 the names it always had. The periodic job finds its server in its own name. Do
-not rename it, and remove it before you delete its destination.
+not rename it, and remove it before you delete its destination. A job left behind
+stops with an error.
 
 ## One daemon, not two
 
