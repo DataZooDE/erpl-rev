@@ -1073,6 +1073,11 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD replicate.
+    " Not in a parallel worker (iv_create off): its coordinator has asked.
+    IF iv_create = abap_true.
+      rs-error = check_server( ).
+      IF rs-error IS NOT INITIAL. RETURN. ENDIF.
+    ENDIF.
     DATA(ls_desc) = describe_table( iv_tab = iv_tab iv_target = iv_target
                                     iv_columns = iv_columns ).
     IF ls_desc-error IS NOT INITIAL.
@@ -1423,6 +1428,8 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     " a portion list and hands it to replicate_portions, so the daemon and mass
     " execution go through the same dispatcher and there is only one keep-alive
     " implementation to get right.
+    rs-error = check_server( ).
+    IF rs-error IS NOT INITIAL. RETURN. ENDIF.
     DATA(ld) = describe_table( iv_tab = iv_tab iv_target = iv_target iv_columns = iv_columns ).
     IF ld-error IS NOT INITIAL.  rs-error = ld-error. RETURN. ENDIF.
     IF ld-keys IS INITIAL.       rs-error = 'parallel load needs a keyed table'. RETURN. ENDIF.

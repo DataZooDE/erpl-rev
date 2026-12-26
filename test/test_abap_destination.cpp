@@ -113,3 +113,19 @@ TEST_CASE("abap: each server has its own APE subscription", "[destination][abap]
     CHECK(delta.find("{ is_state-subscriber_process }") == std::string::npos);
     CHECK(delta.find("METHOD ape_sub_name.") != std::string::npos);
 }
+
+TEST_CASE("abap: loads and trigger changes first ask whether one server answers",
+          "[destination][abap]") {
+    auto method = [](const std::string &cls, const std::string &name) {
+        const std::string all = Source(cls);
+        const auto at = all.find("METHOD " + name + ".");
+        REQUIRE(at != std::string::npos);
+        return all.substr(at, all.find("ENDMETHOD.", at) - at);
+    };
+    CHECK(method("ZCL_ERPL_REV_UTIL", "replicate").find("check_server(") != std::string::npos);
+    CHECK(method("ZCL_ERPL_REV_UTIL", "replicate_parallel").find("check_server(") != std::string::npos);
+    for (const char *m : {"provision", "repair_exec", "teardown"}) {
+        INFO(m);
+        CHECK(method("ZCL_ERPL_REV_CDC", m).find("zcl_erpl_rev_util=>check_server(") != std::string::npos);
+    }
+}

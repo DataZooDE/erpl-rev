@@ -279,6 +279,8 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD repair_exec.
+    rv_error = zcl_erpl_rev_util=>check_server( ).
+    IF rv_error IS NOT INITIAL. RETURN. ENDIF.
     rv_error = exec_native( iv_sql = iv_sql iv_ddl = abap_true ).
   ENDMETHOD.
 
@@ -295,6 +297,8 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD provision.
+    rv_error = zcl_erpl_rev_util=>check_server( ).
+    IF rv_error IS NOT INITIAL. RETURN. ENDIF.
     " Safety gate (ADR-0004): triggers can only go on a TRANSPARENT table. Pool/cluster
     " tables, views and activation-request (ADSO) objects are not trigger-trackable —
     " refuse with guidance to use SNAPSHOT instead, rather than failing obscurely.
@@ -449,6 +453,8 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD teardown.
+    rv_error = zcl_erpl_rev_util=>check_server( ).
+    IF rv_error IS NOT INITIAL. RETURN. ENDIF.
     DATA ls TYPE ty_plan.
     plan( EXPORTING iv_target = iv_target iv_action = 'DISABLE'
           IMPORTING es_plan = ls ev_error = rv_error ).
