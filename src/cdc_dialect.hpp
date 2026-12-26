@@ -91,18 +91,19 @@ public:
     // their enabled flag -- which the status derivation compares against the
     // expected object list. Without this a trigger dropped out of band (system
     // copy, transport, DBA) is invisible until rows go missing.
-    virtual std::string ProbeTablesSql() const = 0;
-    virtual std::string ProbeSequencesSql() const = 0;
-    virtual std::string ProbeTriggersSql() const = 0;
+    // Each server sees its own objects only; empty = ERPL_REV.
+    virtual std::string ProbeTablesSql(const std::string &destination = "") const = 0;
+    virtual std::string ProbeSequencesSql(const std::string &destination = "") const = 0;
+    virtual std::string ProbeTriggersSql(const std::string &destination = "") const = 0;
 };
 
 class HanaDialect : public CdcDialect {
 public:
     CdcPlan Plan(const CdcSpec &spec) const override;
     std::string Name() const override { return "HANA"; }
-    std::string ProbeTablesSql() const override;
-    std::string ProbeSequencesSql() const override;
-    std::string ProbeTriggersSql() const override;
+    std::string ProbeTablesSql(const std::string &destination = "") const override;
+    std::string ProbeSequencesSql(const std::string &destination = "") const override;
+    std::string ProbeTriggersSql(const std::string &destination = "") const override;
 };
 
 // AnyDB (Oracle/DB2/MSSQL/ASE): not implemented in v1 — Plan() throws.
@@ -113,10 +114,21 @@ class AnyDbDialect : public CdcDialect {
 public:
     CdcPlan Plan(const CdcSpec &spec) const override;
     std::string Name() const override { return "ANYDB"; }
-    std::string ProbeTablesSql() const override;
-    std::string ProbeSequencesSql() const override;
-    std::string ProbeTriggersSql() const override;
+    std::string ProbeTablesSql(const std::string &destination = "") const override;
+    std::string ProbeSequencesSql(const std::string &destination = "") const override;
+    std::string ProbeTriggersSql(const std::string &destination = "") const override;
 };
+
+// The triggers of a second server at the same SAP system must not collide with
+// those of ERPL_REV, which keeps ZCDC_<source>: theirs are
+// ZCD_<destination>__<source>. A destination never holds "__".
+void NameCdcObjects(const std::string &destination, CdcSpec &spec);
+
+namespace cdc {
+// False if the registered log table is another server's, as after copying a
+// database. Empty (nothing registered) belongs to everybody.
+bool BelongsTo(const std::string &destination, const std::string &log_table);
+}
 
 // platform: "HANA" (default) or anything else -> AnyDbDialect (which refuses).
 std::unique_ptr<CdcDialect> MakeDialect(const std::string &platform);

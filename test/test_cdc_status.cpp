@@ -168,3 +168,33 @@ TEST_CASE("cdc: a list with several names is read completely", "[cdc][status]") 
     CHECK(erpl_rev::cdc::NameList(p, "sequences").empty());
     CHECK(erpl_rev::cdc::NameList(p, "disabled_triggers").empty());
 }
+
+TEST_CASE("cdc: every server has its own trigger names", "[cdc][destination]") {
+    using erpl_rev::cdc::BelongsTo;
+    erpl_rev::HanaDialect d;
+    std::vector<erpl_rev::CdcPlan> plans;
+    for (const std::string server : {"ERPL_REV", "ERPL_REV_QA", "ERPL_REV_QA_X"}) {
+        erpl_rev::CdcSpec spec;
+        spec.source = "/BIC/AZSALES00";
+        spec.keys = {"MANDT"};
+        erpl_rev::NameCdcObjects(server, spec);
+        plans.push_back(d.Plan(spec));
+        CHECK(BelongsTo(server, plans.back().log_table));
+    }
+    CHECK(plans[0].log_table == "ZCDC__BIC_AZSALES00_LOG");
+    CHECK(plans[1].log_table == "ZCD_ERPL_REV_QA___BIC_AZSALES00_LOG");
+    CHECK(plans[1].seq_name == "ZCD_ERPL_REV_QA___BIC_AZSALES00_SEQ");
+    CHECK_FALSE(BelongsTo("ERPL_REV_QA", plans[0].log_table));
+    CHECK_FALSE(BelongsTo("ERPL_REV", plans[1].log_table));
+    CHECK_FALSE(BelongsTo("ERPL_REV_QA", plans[2].log_table));
+    CHECK(BelongsTo("ERPL_REV_QA", ""));   // nothing registered yet
+
+    // Each probe sees its own objects only.
+    CHECK(d.ProbeTablesSql() == d.ProbeTablesSql("ERPL_REV"));
+    CHECK(d.ProbeTablesSql("ERPL_REV").find("'ZCDC/_%'") != std::string::npos);
+    for (const auto &sql : {d.ProbeTablesSql("ERPL_REV_QA"), d.ProbeSequencesSql("ERPL_REV_QA"),
+                            d.ProbeTriggersSql("ERPL_REV_QA")}) {
+        CHECK(sql.find("'ZCD/_ERPL/_REV/_QA/_/_%' ESCAPE '/'") != std::string::npos);
+        CHECK(sql.find("CURRENT_SCHEMA") != std::string::npos);
+    }
+}

@@ -86,6 +86,11 @@ sizes engine handovers (default 20000); `micro:*` cadences are refused.
 Re-running `sync create` on an existing target is create-or-update, as with
 the other methods.
 
+[Another server](server.md#a-second-server-at-the-same-sap-system) than
+`ERPL_REV` adds the rest of its name in SAP (`SALES` becomes `SALES_QA` at
+`ERPL_REV_QA`), and the whole name may have 30 characters. Do not use such a name
+by hand at `ERPL_REV`.
+
 Column subset (`--columns`): replicate only the named stream fields — the
 target will contain exactly those columns. Key columns you omit are added
 automatically. Unknown names fail at registration with a telling error. To

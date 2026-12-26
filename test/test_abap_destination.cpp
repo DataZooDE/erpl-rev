@@ -105,3 +105,11 @@ TEST_CASE("abap: every report takes the destination before its first call", "[de
             CHECK(use.position() < call.position());
     }
 }
+
+TEST_CASE("abap: each server has its own APE subscription", "[destination][abap]") {
+    const std::string delta = Source("ZCL_ERPL_REV_DELTA");
+    CHECK(delta.find("iv_sub = is_state-subscriber_process") == std::string::npos);
+    CHECK(delta.find("iv_sub = ls_state-subscriber_process") == std::string::npos);
+    CHECK(delta.find("{ is_state-subscriber_process }") == std::string::npos);
+    CHECK(delta.find("METHOD ape_sub_name.") != std::string::npos);
+}

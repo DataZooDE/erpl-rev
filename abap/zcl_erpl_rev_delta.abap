@@ -358,6 +358,11 @@ CLASS zcl_erpl_rev_delta DEFINITION PUBLIC FINAL CREATE PUBLIC.
     "! running graphs to stopped so they stop wedging subscriptions. Fail-closed
     "! with a telling error: an unrun GC leaves the wedge a cycle would trip on.
     CLASS-METHODS ape_gc RETURNING VALUE(rv_error) TYPE string.
+    "! The subscription name in SAP. Another server than ERPL_REV adds what
+    "! follows ERPL_REV_ in its name, so that two servers never share one.
+    CLASS-METHODS ape_sub_name
+      IMPORTING iv        TYPE csequence
+      RETURNING VALUE(rv) TYPE string.
     "! Subscription id for (cds, subscriber_process) via the subscr.reader
     "! admin graph (verified shape, erpl ape_subscriptions.cpp). '' = none:
     "! the caller creates New. Only Replication-mode subscriptions resume (a
@@ -439,6 +444,12 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
       IF is_state-subscriber_process IS INITIAL.
         rv_error = |APE registration requires subscriber_process: the named | &&
                    |SAP-side subscription the cycle resumes|.
+        RETURN.
+      ENDIF.
+      IF zcl_erpl_rev_util=>gv_dest <> 'ERPL_REV' AND
+         strlen( ape_sub_name( is_state-subscriber_process ) ) > 30.
+        rv_error = |subscriber_process with the server's part, | &&
+                   |{ ape_sub_name( is_state-subscriber_process ) }, is longer than 30 characters|.
         RETURN.
       ENDIF.
       IF is_state-cadence CP 'micro:*'.
@@ -1298,7 +1309,7 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     " exists (protocol §11), so a crashed scan's leftover must not block the
     " next one. The tail (timestamp) is what makes it unique, so a >30 name
     " loses its head, never its tail.
-    DATA(lv_sub) = |{ is_state-subscriber_process }_{ sy-datum }{ sy-uzeit }|.
+    DATA(lv_sub) = |{ ape_sub_name( is_state-subscriber_process ) }_{ sy-datum }{ sy-uzeit }|.
     DATA(lv_l) = strlen( lv_sub ).
     IF lv_l > 30.
       DATA(lv_off) = lv_l - 30.
@@ -1467,6 +1478,14 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     ENDTRY.
   ENDMETHOD.
 
+  METHOD ape_sub_name.
+    rv = iv.
+    IF zcl_erpl_rev_util=>gv_dest <> 'ERPL_REV'.
+      DATA(lv_dest) = CONV string( zcl_erpl_rev_util=>gv_dest ).
+      rv = |{ rv }_{ substring_after( val = lv_dest sub = `ERPL_REV_` ) }|.
+    ENDIF.
+  ENDMETHOD.
+
   METHOD ape_find_subscription.
     " The reader admin graph returns {"subscriptions":[{subscriptionID,
     " field1 (CDS), field2 (mode), description (name), ...}]} on its string
@@ -1567,12 +1586,12 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     " failure), else create it. The name travels unstated: DELTA resumes an
     " identity, FULL mints unique-per-scan names.
     DATA(lv_subid) = ape_find_subscription( iv_cds = is_state-source_from
-                                            iv_sub = is_state-subscriber_process ).
+                                            iv_sub = ape_sub_name( is_state-subscriber_process ) ).
     " A missing subscription means this cycle creates it: pre-data quiet is
     " then preparation (warn-bound), not an established drained stream (K).
     DATA(lv_created) = xsdbool( lv_subid IS INITIAL ).
     DATA(ls_g) = plan_json( iv_action = 'APE_GRAPH' iv_target = is_state-target
-                            iv_params = |\{"subscription_name":"{ is_state-subscriber_process }",| &&
+                            iv_params = |\{"subscription_name":"{ ape_sub_name( is_state-subscriber_process ) }",| &&
                                         |\{"subscription_id":"{ lv_subid }"\}| ).
     IF ls_g-error IS NOT INITIAL. rs-error = ls_g-error. RETURN. ENDIF.
     DATA(lv_graph) = ls_g-json.
@@ -1974,13 +1993,13 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     IF ( ls_state-method = 'APE_DELTA' OR ls_state-method = 'APE_FULL' ) AND
        ls_state-subscriber_process IS NOT INITIAL.
       DATA(lv_subid) = ape_find_subscription( iv_cds = ls_state-source_from
-                                              iv_sub = ls_state-subscriber_process ).
+                                              iv_sub = ape_sub_name( ls_state-subscriber_process ) ).
       IF lv_subid IS NOT INITIAL.
         " Honest report, best-effort act: confirmed only when the engine
         " raised nothing and the subscription is gone on re-lookup.
         DATA(lv_ok) = ape_erase( iv_subid = lv_subid
                                  iv_cds = ls_state-source_from
-                                 iv_sub = ls_state-subscriber_process ).
+                                 iv_sub = ape_sub_name( ls_state-subscriber_process ) ).
         lv_note = COND string( WHEN lv_ok = abap_true
                   THEN |subscription { lv_subid } erase confirmed; state dropped|
                   ELSE |subscription { lv_subid } erase unverified; state dropped| ).

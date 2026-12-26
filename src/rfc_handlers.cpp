@@ -152,6 +152,13 @@ std::string UpperOf(std::string s) {
 // and CDC_REPAIR runs through here too: a repair that rebuilt the log table
 // without this would re-create the NVARCHAR column and make the source table
 // unwritable again, while reporting that it had fixed something.
+// A database copied from another server still names that server's triggers.
+void CheckCdcOwner(const std::string &target, const CdcState &st) {
+    if (cdc::BelongsTo(g_destination, st.log_table)) return;
+    throw std::runtime_error("The triggers of " + target + " belong to another server. Set them "
+                             "up again for this server: erpl-rev cdc provision --target " + target);
+}
+
 void DescribeIntoSpec(const std::string &target, CdcSpec &spec) {
     QueryResult tc = g_bridge->Query("SELECT * FROM " + target + " LIMIT 0");
     for (auto &c : tc.columns) {
@@ -439,6 +446,7 @@ extern "C" RFC_RC SAP_API ZCdcPlanImpl(RFC_CONNECTION_HANDLE,
         std::string plat = platform.empty() ? (st.platform.empty() ? "HANA" : st.platform) : platform;
         if (src.empty() || ks.empty())
             throw std::runtime_error("CDC: source and keys required to plan " + target);
+        if (action != "PROVISION") CheckCdcOwner(target, st);
 
         CdcSpec spec;
         spec.source = src;
@@ -448,6 +456,7 @@ extern "C" RFC_RC SAP_API ZCdcPlanImpl(RFC_CONNECTION_HANDLE,
         // DuckDB target and upper-case it to the SAP/HANA column names the triggers
         // reference (replicate lower-cases on the way in).
         DescribeIntoSpec(target, spec);
+        NameCdcObjects(g_destination, spec);
         CdcPlan plan = MakeDialect(plat)->Plan(spec);
 
         if (action == "PROVISION")
@@ -945,15 +954,17 @@ extern "C" RFC_RC SAP_API ZPlanImpl(RFC_CONNECTION_HANDLE,
             DescribeIntoSpec(target, spec);
             auto dia_p = MakeDialect(cst.platform.empty() ? "HANA" : cst.platform);
             const CdcDialect &dia = *dia_p;
+            CheckCdcOwner(target, cst);
+            NameCdcObjects(g_destination, spec);
             const auto plan_ddl = dia.Plan(spec);
             std::string trigs;
             for (size_t i = 0; i < plan_ddl.trigger_names.size(); ++i) {
                 if (i) trigs += ",";
                 trigs += json::QuoteString(plan_ddl.trigger_names[i]);
             }
-            plan = "{\"tables_sql\":" + json::QuoteString(dia.ProbeTablesSql()) +
-                   ",\"sequences_sql\":" + json::QuoteString(dia.ProbeSequencesSql()) +
-                   ",\"triggers_sql\":" + json::QuoteString(dia.ProbeTriggersSql()) +
+            plan = "{\"tables_sql\":" + json::QuoteString(dia.ProbeTablesSql(g_destination)) +
+                   ",\"sequences_sql\":" + json::QuoteString(dia.ProbeSequencesSql(g_destination)) +
+                   ",\"triggers_sql\":" + json::QuoteString(dia.ProbeTriggersSql(g_destination)) +
                    ",\"log_table\":" + json::QuoteString(plan_ddl.log_table) +
                    ",\"seq_name\":" + json::QuoteString(plan_ddl.seq_name) +
                    ",\"triggers\":[" + trigs + "]}";
@@ -1005,6 +1016,8 @@ extern "C" RFC_RC SAP_API ZPlanImpl(RFC_CONNECTION_HANDLE,
             spec.mode = CdcModeOf(cst.mode.empty() ? "DELETE_ONLY" : cst.mode);
             DescribeIntoSpec(target, spec);
             auto dia_r = MakeDialect(cst.platform.empty() ? "HANA" : cst.platform);
+            CheckCdcOwner(target, cst);
+            NameCdcObjects(g_destination, spec);
             const auto full = dia_r->Plan(spec);
 
             cdc::Probe have;
