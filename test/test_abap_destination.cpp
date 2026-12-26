@@ -57,7 +57,9 @@ TEST_CASE("abap: no call goes to a fixed destination", "[destination][abap]") {
         for (std::sregex_iterator i(code.begin(), code.end(), dest), end; i != end; ++i) {
             const std::string to = (*i)[1];
             INFO(a.name << ": DESTINATION " << to);
-            CHECK((to == "gv_dest" || to == "zcl_erpl_rev_util=>gv_dest"));
+            // probe_server pings the destination it is given.
+            CHECK((to == "gv_dest" || to == "zcl_erpl_rev_util=>gv_dest" ||
+                   (to == "iv_dest" && a.name == "ZCL_ERPL_REV_UTIL")));
         }
     }
 }

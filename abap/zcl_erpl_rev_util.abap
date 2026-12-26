@@ -7,6 +7,9 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
     "! own destination; a job or a submitted report is a new session, so whoever
     "! starts one passes this on (parameter p_rfcd of the reports).
     CLASS-DATA gv_dest TYPE rfcdest VALUE 'ERPL_REV' READ-ONLY.
+    CLASS-DATA gv_checked   TYPE rfcdest.      " the server check_server accepted
+    CLASS-DATA gt_ping      TYPE string_table. " answers of the running probe
+    CLASS-DATA gv_ping_open TYPE i.
 
     "! Choose the server. Empty means ERPL_REV. Returns '' or why it cannot be.
     CLASS-METHODS use_destination
@@ -17,6 +20,33 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
     CLASS-METHODS job_name
       IMPORTING iv_what   TYPE csequence
       RETURNING VALUE(rv) TYPE btcjob.
+
+    "! What answers under a destination.
+    TYPES: BEGIN OF ty_server,
+             rc   TYPE i,         " 0 = it answers
+             id   TYPE string,    " new with each start of a server
+             says TYPE string,    " the name it was started with; old servers none
+             two  TYPE abap_bool, " two servers under one program ID
+           END OF ty_server.
+
+    "! Ping a destination: one call and two at the same time, as many as a load
+    "! opens, iv_rounds times. The gateway spreads calls over all servers that
+    "! registered one program ID, so different answers mean more than one.
+    CLASS-METHODS probe_server
+      IMPORTING iv_dest   TYPE rfcdest
+                iv_rounds TYPE i DEFAULT 1
+      RETURNING VALUE(rs) TYPE ty_server.
+
+    "! Before anything that loads or changes triggers: is the server behind
+    "! gv_dest the one of that name, and is it alone? Asked once per session.
+    "! Returns '' or why not. A server that does not answer is left to the call
+    "! that needs it.
+    CLASS-METHODS check_server
+      IMPORTING iv_rounds       TYPE i DEFAULT 1
+      RETURNING VALUE(rv_error) TYPE string.
+
+    "! aRFC end-of-task callback of probe_server. Not for external use.
+    CLASS-METHODS on_ping IMPORTING p_task TYPE clike.
 
     "! More than one erpl-rev destination in this system?
     CLASS-METHODS has_several_servers
@@ -564,6 +594,105 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     SELECT COUNT(*) FROM rfcdes
       WHERE rfcdest LIKE 'ERPL/_REV%' ESCAPE '/' AND rfctype = 'T' INTO @lv_n.
     rv = xsdbool( lv_n > 1 ).
+  ENDMETHOD.
+
+  METHOD probe_server.
+    DATA: lv_req  TYPE c LENGTH 255 VALUE 'hi',
+          lv_resp TYPE c LENGTH 255,
+          lv_msg  TYPE c LENGTH 255.
+    DATA lt_ids TYPE string_table.
+    DATA lv_task TYPE c LENGTH 32.
+    DATA lv_pass TYPE i.
+
+    " Twice when the answers differ: a server restarting in between is not two.
+    DO 2 TIMES.
+      lv_pass = sy-index.
+      CLEAR lt_ids.
+      DO iv_rounds TIMES.
+        DATA(lv_round) = sy-index.
+        CALL FUNCTION 'STFC_CONNECTION' DESTINATION iv_dest
+          EXPORTING requtext = lv_req
+          IMPORTING resptext = lv_resp
+          EXCEPTIONS system_failure = 1 MESSAGE lv_msg
+                     communication_failure = 2 MESSAGE lv_msg
+                     OTHERS = 3.
+        rs-rc = sy-subrc.
+        IF rs-rc <> 0.
+          RETURN.
+        ENDIF.
+        DATA(lv_answer) = CONV string( lv_resp ).
+        rs-id   = substring_before( val = substring_after( val = lv_answer sub = `[id=` ) sub = ` ` ).
+        rs-says = substring_before( val = substring_after( val = lv_answer sub = `destination=` ) sub = `]` ).
+        APPEND rs-id TO lt_ids.
+
+        CLEAR: gt_ping, gv_ping_open.
+        DO 2 TIMES.
+          lv_task = |ERPING{ lv_pass }{ lv_round }{ sy-index }|.
+          CALL FUNCTION 'STFC_CONNECTION'
+            STARTING NEW TASK lv_task
+            DESTINATION iv_dest
+            CALLING on_ping ON END OF TASK
+            EXPORTING requtext = lv_req
+            EXCEPTIONS system_failure = 1 MESSAGE lv_msg
+                       communication_failure = 2 MESSAGE lv_msg
+                       resource_failure = 3
+                       OTHERS = 4.
+          IF sy-subrc = 0.
+            gv_ping_open = gv_ping_open + 1.
+          ENDIF.
+        ENDDO.
+        IF gv_ping_open > 0.
+          WAIT UNTIL gv_ping_open <= 0 UP TO 10 SECONDS.
+        ENDIF.
+        LOOP AT gt_ping INTO lv_answer.
+          APPEND substring_before( val = substring_after( val = lv_answer sub = `[id=` ) sub = ` ` ) TO lt_ids.
+        ENDLOOP.
+      ENDDO.
+      SORT lt_ids.
+      DELETE ADJACENT DUPLICATES FROM lt_ids.
+      rs-two = xsdbool( lines( lt_ids ) > 1 ).
+      IF rs-two = abap_false.
+        EXIT.
+      ENDIF.
+    ENDDO.
+  ENDMETHOD.
+
+  METHOD on_ping.
+    DATA: lv_resp TYPE c LENGTH 255,
+          lv_msg  TYPE c LENGTH 255.
+    RECEIVE RESULTS FROM FUNCTION 'STFC_CONNECTION'
+      IMPORTING resptext = lv_resp
+      EXCEPTIONS system_failure = 1 MESSAGE lv_msg
+                 communication_failure = 2 MESSAGE lv_msg
+                 OTHERS = 3.
+    IF sy-subrc = 0.
+      APPEND CONV string( lv_resp ) TO gt_ping.
+    ENDIF.
+    gv_ping_open = gv_ping_open - 1.
+  ENDMETHOD.
+
+  METHOD check_server.
+    IF gv_checked = gv_dest.
+      RETURN.
+    ENDIF.
+    DATA(ls) = probe_server( iv_dest = gv_dest iv_rounds = iv_rounds ).
+    IF ls-rc <> 0.
+      RETURN.
+    ENDIF.
+    IF ls-two = abap_true.
+      rv_error = |Two erpl-rev servers answer under the destination { gv_dest }. | &&
+                 |Calls go to both, and loads fail or land in the wrong database. | &&
+                 |Stop one, or give it its own name: erpl-rev setup --destination | &&
+                 |ERPL_REV_QA, then start it with erpl-rev --destination ERPL_REV_QA.|.
+      RETURN.
+    ENDIF.
+    DATA(lv_says) = COND string( WHEN ls-says IS INITIAL THEN `ERPL_REV` ELSE ls-says ).
+    IF lv_says <> gv_dest.
+      rv_error = |The server behind destination { gv_dest } is { lv_says }. If it is | &&
+                 |older than this ABAP, upgrade it. Start it with --destination { gv_dest }.|.
+      RETURN.
+    ENDIF.
+    gv_checked = gv_dest.
   ENDMETHOD.
 
   METHOD query.

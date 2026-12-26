@@ -7,6 +7,8 @@
 #endif
 
 #include "abap_assets.hpp"
+#include "abap_codegen.hpp"
+#include "abap_skeletons.hpp"
 #include "adt.hpp"
 #include "cli_common.hpp"
 #include "tunnel.hpp"
@@ -46,8 +48,16 @@ void Resolve(Options &o, bool allow_prompt) {
     const auto cfg = cli::ReadConfig();
     cli::ResolveConn(o, cfg, allow_prompt);
     o.package    = cli::Pick(cfg, o.package, o.package_set, "ERPL_REV_PACKAGE", "package", "");
-    o.program_id = cli::Pick(cfg, o.program_id, o.program_set, "ERPL_REV_PROGRAM_ID",
-                             "program_id", "ERPL_REV");
+    const std::string env_dest = cli::Env("ERPL_REV_DESTINATION");
+    const std::string flag_dest = o.destination;
+    o.destination = !flag_dest.empty() ? flag_dest : env_dest;
+    if (o.destination.empty()) o.destination = cli::kDefaultDestination;
+    for (char &ch : o.destination)
+        ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    const auto saved = cfg.find("program_id");
+    o.program_id = cli::ResolveProgramId(o.program_set ? o.program_id : "", flag_dest,
+                                         cli::Env("ERPL_REV_PROGRAM_ID"), env_dest,
+                                         saved == cfg.end() ? "" : saved->second);
     // gwhost defaults to the already-resolved host, so it must come after it.
     o.gwhost     = cli::Pick(cfg, o.gwhost, o.gwhost_set, "ERPL_REV_GWHOST", "gwhost", o.host);
     o.gwserv     = cli::Pick(cfg, o.gwserv, o.gwserv_set, "ERPL_REV_GWSERV", "gwserv", "3300");
@@ -117,6 +127,82 @@ std::string GwService(const std::string &gwserv) {
 
 } // namespace
 
+namespace {
+
+bool Second(const std::string &destination) {
+    return !destination.empty() && destination != cli::kDefaultDestination;
+}
+
+std::string NameOf(const std::string &destination) {
+    return destination.empty() ? cli::kDefaultDestination : destination;
+}
+
+const ServerSeen *FindServer(const Diagnosis &d, const std::string &name) {
+    for (const auto &s : d.servers)
+        if (s.name == name) return &s;
+    return nullptr;
+}
+
+// The value of `key` in an RFCDES option string, or "".
+std::string OptionOf(const std::string &opts, const std::string &key) {
+    const std::string all = "," + opts;
+    const auto at = all.find("," + key + "=");
+    if (at == std::string::npos) return {};
+    const auto from = at + key.size() + 2;
+    return all.substr(from, all.find(',', from) - from);
+}
+
+// It answers, and says it is the server the destination is named after. A
+// server from before names says nothing, which is right for ERPL_REV only.
+bool Answers(const ServerSeen &s) {
+    return s.rc == 0 && (s.says == s.name ||
+                         (s.says == "-" && s.name == cli::kDefaultDestination));
+}
+
+} // namespace
+
+void ReadProbe(const std::string &output, const std::string &destination, Diagnosis &d) {
+    d.lists_servers = !cli::LineStartingWith(output, "destinations count=").empty();
+    // "the probe is not deployed" and "no destination ERPL_REV" both say "does
+    // not exist"; only a probe of this version lists the destinations.
+    d.probe_present = d.lists_servers || output.find("does not exist") == std::string::npos;
+    const std::string fm = cli::LineStartingWith(output, "functions count=");
+    if (!fm.empty()) d.functions = std::atoi(fm.c_str() + std::strlen("functions count="));
+
+    d.servers.clear();
+    std::istringstream in(output);
+    for (std::string line; std::getline(in, line);) {
+        if (line.rfind("server=", 0) != 0) continue;
+        auto field = [&](const std::string &key) {
+            const auto at = (" " + line).find(" " + key + "=");
+            if (at == std::string::npos) return std::string();
+            const auto from = at + key.size() + 1;
+            return line.substr(from, line.find(' ', from) - from);
+        };
+        ServerSeen s;
+        s.name = field("server");
+        s.rc = std::atoi(field("rc").c_str());
+        s.id = field("id");
+        s.says = field("says");
+        s.two = field("two") == "1";
+        const auto ob = line.find("opts=["), cb = line.rfind(']');
+        if (ob != std::string::npos && cb != std::string::npos && cb > ob)
+            s.opts = line.substr(ob + 6, cb - ob - 6);
+        d.servers.push_back(std::move(s));
+    }
+
+    if (Second(destination)) {
+        const ServerSeen *s = FindServer(d, destination);
+        d.destination_ok = s && Answers(*s);
+    } else {
+        d.destination_ok = output.find("PONG") != std::string::npos;
+    }
+}
+
+std::string HandoutName(const std::string &destination) {
+    return "erpl-rev-basis-handout" + (Second(destination) ? "-" + destination : "") + ".md";
+}
+
 // ---------------------------------------------------------------------------
 // Options parsing / help
 // ---------------------------------------------------------------------------
@@ -129,6 +215,7 @@ bool ParseOption(const std::string &key, bool, const std::function<std::string()
     if (key == "--package")         { o.package = take();    o.package_set = true; }
     else if (key == "--transport")  { o.transport = take();  o.transport_set = true; }
     else if (key == "--program-id") { o.program_id = take(); o.program_set = true; }
+    else if (key == "--destination") { o.destination = take(); }
     else if (key == "--gwhost")     { o.gwhost = take();     o.gwhost_set = true; }
     else if (key == "--gwserv")     { o.gwserv = take();     o.gwserv_set = true; }
     else if (key == "--tunnel-secret") { o.tunnel_secret = take(); o.tunnel_secret_set = true; }
@@ -162,7 +249,9 @@ void PrintHelp() {
         "                           whenever --package is transportable, and rejected for\n"
         "                           $TMP. The package and the request must already exist;\n"
         "                           an ABAP developer creates both (SE80 / SE09).\n"
-        "  --program-id <id>        Gateway PROGRAM_ID (default ERPL_REV)\n"
+        "  --program-id <id>        Gateway PROGRAM_ID (default: the destination)\n"
+        "  --destination <name>     A second server at the same SAP system (default ERPL_REV).\n"
+        "                           setup then creates only that destination.\n"
         "  --gwhost <h>             Gateway host (default: the SAP host)\n"
         "  --gwserv <p>             Gateway service/port (default 3300)\n"
         "  --server-host <h>        The host the SERVER registers from. This is what the\n"
@@ -267,26 +356,39 @@ Diagnosis Diagnose(const Options &o) {
     //    than admitting the gap.
     if (d.objects_present) {
         auto r = adt::RunClass(conn, "ZCL_ERPL_REV_DIAG");
-        const bool pong = r.output.find("PONG") != std::string::npos;
+        ReadProbe(r.output, o.destination, d);
         // "the probe is not deployed" and "the round trip failed" are different
         // findings, and calling the first a failure sends people looking at the
         // gateway when nothing has been installed yet.
-        const bool no_probe = r.output.find("does not exist") != std::string::npos;
-        d.probe_present = !no_probe;
-        d.destination_ok = pong;
-        if (pong) {
-            add("sap.destination", "destination ERPL_REV answers (round trip)", Status::Ok,
-                "STFC_CONNECTION returned PONG");
-        } else if (no_probe) {
-            add("sap.destination", "destination ERPL_REV answers (round trip)", Status::Unknown,
+        const std::string title = "destination " + NameOf(o.destination) + " answers (round trip)";
+        if (d.destination_ok) {
+            add("sap.destination", title, Status::Ok, "STFC_CONNECTION returned PONG");
+        } else if (!d.probe_present) {
+            add("sap.destination", title, Status::Unknown,
                 "probe class ZCL_ERPL_REV_DIAG is not deployed, so the round trip is untested",
                 "`erpl-rev setup` deploys it and then proves the round trip.");
         } else {
-            add("sap.destination", "destination ERPL_REV answers (round trip)", Status::Fail,
-                r.output.substr(0, 300),
-                "The destination exists only if ZCL_ERPL_REV_SETUP has run, the server is\n"
+            const ServerSeen *s = FindServer(d, NameOf(o.destination));
+            add("sap.destination", title, Status::Fail,
+                Second(o.destination)
+                    ? (s ? "rc=" + std::to_string(s->rc) + ", the server there says it is " + s->says
+                         : "there is no such destination")
+                    : r.output.substr(0, 300),
+                "The destination exists only if `erpl-rev setup` has created it, the server is\n"
                 "        running, and the gateway permits the registration. `erpl-rev setup`\n"
                 "        does the first; the handout covers the third.");
+        }
+
+        for (const auto &s : d.servers) {
+            if (s.two)
+                add("sap.two." + s.name, "one server under destination " + s.name, Status::Fail,
+                    "two erpl-rev servers answer",
+                    "Calls go to both, and loads fail or land in the wrong database. Stop one,\n"
+                    "        or give it its own name: `erpl-rev setup --destination ERPL_REV_QA`,\n"
+                    "        then start it with `erpl-rev --destination ERPL_REV_QA`.");
+            else if (s.name != NameOf(o.destination) && !Answers(s))
+                add("sap.other." + s.name, "destination " + s.name + " answers", Status::Warn,
+                    "another server; rc=" + std::to_string(s.rc) + " says " + s.says);
         }
 
         // The probe also reports whether this user may create and activate a
@@ -311,8 +413,8 @@ Diagnosis Diagnose(const Options &o) {
             }
         }
     } else {
-        add("sap.destination", "destination ERPL_REV answers (round trip)", Status::Unknown,
-            "skipped: probe class not deployed yet");
+        add("sap.destination", "destination " + NameOf(o.destination) + " answers (round trip)",
+            Status::Unknown, "skipped: probe class not deployed yet");
     }
 
     // 5. Can this machine even reach the gateway? Checked from here, because
@@ -393,7 +495,48 @@ Plan MakePlan(const Diagnosis &d, const Options &o) {
     // is absent: checking one representative object is enough to notice a bare
     // system, but a system deployed before the probe existed looks "present"
     // while the one class setup needs to prove success is not there.
-    if (!d.objects_present || !d.probe_present) {
+    const bool second = Second(o.destination);
+    // The probe of this version lists the destinations; an older one does not.
+    const bool older = d.objects_present && d.probe_present && !d.lists_servers;
+    // ABAP is shared: MKFM deletes and creates the modules, which would disturb
+    // a running server, so with another one it runs only if some are missing.
+    const bool modules_missing = d.functions < static_cast<int>(FunctionModuleNames().size());
+    bool others = false;
+    for (const auto &s : d.servers) others = others || s.name != NameOf(o.destination);
+
+    if (second) {
+        if (!d.objects_present) {
+            p.deploy_objects = p.create_function_group = p.run_mkfm = true;
+            p.create_destination = true;
+        } else if (!d.probe_present || older) {
+            if (p.blocked.empty())
+                p.blocked = "The ABAP objects in SAP are older than this version. All servers "
+                            "share them: run plain `erpl-rev setup` once to upgrade them, then "
+                            "this again.";
+        } else {
+            p.create_function_group = p.run_mkfm = modules_missing;
+            const ServerSeen *s = FindServer(d, o.destination);
+            const bool same = s && OptionOf(s->opts, "H") == "%%RFCSERVER%%" &&
+                              OptionOf(s->opts, "N") == o.program_id &&
+                              OptionOf(s->opts, "g") == GwService(o.gwserv);
+            if (s && !same && !o.program_set && !o.gwserv_set) {
+                if (p.blocked.empty())
+                    p.blocked = "Destination " + o.destination + " exists with other values: [" +
+                                s->opts + "]. Wanted: program id " + o.program_id +
+                                ", gateway service " + GwService(o.gwserv) +
+                                ". It is changed only with --program-id or --gwserv.";
+            } else {
+                p.create_destination = !same;
+            }
+        }
+    } else if (older) {
+        // Only the objects: the modules and the destination are as they were.
+        p.deploy_objects = true;
+        if (!d.destination_ok) {
+            p.create_function_group = p.run_mkfm = !others || modules_missing;
+            p.run_setup_class = true;
+        }
+    } else if (!d.objects_present || !d.probe_present) {
         p.deploy_objects = true;
         p.create_function_group = true;
         p.run_mkfm = true;
@@ -402,8 +545,7 @@ Plan MakePlan(const Diagnosis &d, const Options &o) {
         // Objects are there but the round trip does not work. Re-running the two
         // classruns is cheap and idempotent, and repairs the common case of a
         // system that reaped $TMP or never had the setup class run.
-        p.create_function_group = true;
-        p.run_mkfm = true;
+        p.create_function_group = p.run_mkfm = !others || modules_missing;
         p.run_setup_class = true;
     } else if ((o.program_set || o.gwserv_set) && !p.deploy_objects) {
         // Objects are there and the round trip works, but the operator
@@ -430,12 +572,13 @@ Plan MakePlan(const Diagnosis &d, const Options &o) {
             ") -- nothing can register until then.");
     }
     p.manual_steps.push_back(
-        "Add the reginfo line from erpl-rev-basis-handout.md and reload it in SMGW.");
+        "Add the reginfo line from " + HandoutName(o.destination) + " and reload it in SMGW.");
     p.manual_steps.push_back(
         "Create the RFC communication user and role from the handout, if this system "
         "requires a dedicated one.");
 
-    p.nothing_to_do = !p.deploy_objects && !p.run_mkfm && !p.run_setup_class;
+    p.nothing_to_do = !p.deploy_objects && !p.run_mkfm && !p.run_setup_class &&
+                      !p.create_destination;
     return p;
 }
 
@@ -648,6 +791,16 @@ bool OfferTunnel(Options &o, bool interactive) {
     return true;
 }
 
+namespace {
+std::string OtherServers(const Diagnosis &d, const Options &o) {
+    std::string out;
+    for (const auto &s : d.servers)
+        if (s.name != NameOf(o.destination))
+            out += "- `" + OptionOf(s.opts, "N") + "` (destination " + s.name + ")\n";
+    return out.empty() ? out : "Other servers at this system:\n\n" + out;
+}
+} // namespace
+
 std::string RenderBasisHandout(const Diagnosis &d, const Options &o,
                                const std::string &server_host) {
     std::ostringstream s;
@@ -677,6 +830,9 @@ std::string RenderBasisHandout(const Diagnosis &d, const Options &o,
       << "```\n\n"
       << "`TP` is the PROGRAM_ID exactly, no wildcards. Keep the trailing deny line,\n"
       << "or the allow-list permits everything.\n\n"
+      << "This line is for the destination `" << NameOf(o.destination) << "`. Add it: the "
+         "lines of the other servers stay, and it has to stand before `D TP=*`.\n"
+      << OtherServers(d, o) << "\n"
       << (o.tunnel_secret.empty()
               ? "`HOST` is the machine erpl-rev runs on.\n\n"
               : "`HOST` **cannot be filled in from here.** This server reaches the gateway\n"
@@ -795,6 +951,10 @@ void PrintJson(const Diagnosis &d) {
 
 int RunDoctor(Options o) {
     Resolve(o, !o.non_interactive && cli::IsTty() && !o.json);
+    if (const std::string bad = cli::CheckDestination(o.destination); !bad.empty()) {
+        std::fprintf(stderr, "erpl-rev doctor: %s\n", bad.c_str());
+        return 2;
+    }
     const Diagnosis d = Diagnose(o);
     if (o.json) PrintJson(d);
     else {
@@ -826,7 +986,9 @@ std::filesystem::path Materialise(const abap::Asset &a, const Options &o,
             src.replace(p, from.size(), to);
     };
     sub("'sapgw00'", "'" + GwService(o.gwserv) + "'");
-    if (o.program_id != "ERPL_REV") sub("program = 'ERPL_REV'", "program = '" + o.program_id + "'");
+    // ZCL_ERPL_REV_SETUP belongs to ERPL_REV: another server never renders its
+    // program id into it.
+    if (!Second(o.destination) && o.program_id != "ERPL_REV") sub("program = 'ERPL_REV'", "program = '" + o.program_id + "'");
 
     const auto path = dir / a.file;
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
@@ -839,6 +1001,12 @@ std::filesystem::path Materialise(const abap::Asset &a, const Options &o,
 int RunSetup(Options o) {
     const bool interactive = !o.non_interactive && cli::IsTty();
     Resolve(o, interactive);
+    std::string bad = cli::CheckDestination(o.destination);
+    if (bad.empty()) bad = cli::CheckProgramId(o.program_id);
+    if (!bad.empty()) {
+        std::fprintf(stderr, "erpl-rev setup: %s\n", bad.c_str());
+        return 2;
+    }
 
     if (o.non_interactive && (o.user.empty() || o.password.empty())) {
         std::fprintf(stderr,
@@ -859,7 +1027,9 @@ int RunSetup(Options o) {
         }
     }
 
-    if (interactive) OfferToSave(o);
+    // Nothing about a second server is saved: a later plain `setup` would point
+    // ERPL_REV to it.
+    if (interactive && !Second(o.destination)) OfferToSave(o);
 
     // The machine the SERVER registers from, not the one running setup. They are
     // the same often enough that defaulting to this hostname is right most of the
@@ -912,6 +1082,13 @@ int RunSetup(Options o) {
                       << ", gateway " << GwService(o.gwserv) << ", registration mode)\n";
         if (p.run_mkfm)
             std::cout << "  · run ZCL_ERPL_REV_MKFM   (the nine Z_DUCKDB_* function modules)\n";
+        if (p.create_destination)
+            std::cout << "  · create destination " << o.destination << " (program id "
+                      << o.program_id << ", gateway " << GwService(o.gwserv)
+                      << "); ERPL_REV stays as it is\n";
+        if (!Second(o.destination) && o.program_set && o.program_id != "ERPL_REV")
+            std::cout << "  ! --program-id points ERPL_REV to " << o.program_id
+                      << " for everybody; a second server needs --destination.\n";
         std::cout << "\n";
     }
     if (!p.manual_steps.empty()) {
@@ -1039,10 +1216,25 @@ int RunSetup(Options o) {
         }
     }
 
+    if (p.create_destination) {
+        const std::string nonce = abapgen::MakeNonce();
+        abapgen::TempClassrun cls(conn, "E", nonce, false);
+        std::string out, why = cls.Deploy(abapgen::RenderDestination(
+                             o.destination, o.program_id, GwService(o.gwserv), nonce));
+        if (why.empty()) why = cls.Run(out);
+        const bool ok = why.empty() &&
+            SetupClassSucceeded(out, o.program_id, GwService(o.gwserv), why);
+        std::cout << (ok ? "  ok   " : "  FAIL ") << "destination " << o.destination << "\n";
+        if (!ok) {
+            failures++;
+            std::cout << "        " << why << "\n";
+        }
+    }
+
     // --- the handout, always -----------------------------------------------
     Diagnosis after = Diagnose(o);
     const std::string handout = RenderBasisHandout(after, o, server_host);
-    const auto hp = std::filesystem::current_path(ec) / "erpl-rev-basis-handout.md";
+    const auto hp = std::filesystem::current_path(ec) / HandoutName(o.destination);
     { std::ofstream h(hp, std::ios::trunc); h << handout; }
     std::cout << "\nWrote " << hp.string() << " — the steps that need Basis rights.\n";
 

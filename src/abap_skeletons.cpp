@@ -202,6 +202,28 @@ CLASS $ERPL_CLASS$ IMPLEMENTATION.
 ENDCLASS.
 )ABAP";
 
+constexpr const char *kDestination = R"ABAP(
+CLASS $ERPL_CLASS$ DEFINITION PUBLIC FINAL CREATE PUBLIC.
+  PUBLIC SECTION.
+    INTERFACES if_oo_adt_classrun.
+ENDCLASS.
+
+CLASS $ERPL_CLASS$ IMPLEMENTATION.
+  METHOD if_oo_adt_classrun~main.
+    CALL FUNCTION 'RFC_MODIFY_TCPIP_DESTINATION'
+      EXPORTING destination = $ERPL_DEST$ action = 'D' EXCEPTIONS OTHERS = 0.
+    CALL FUNCTION 'RFC_MODIFY_TCPIP_DESTINATION'
+      EXPORTING destination = $ERPL_DEST$ action = 'I'
+                program = $ERPL_PROGRAM$ gwservice = $ERPL_GWSERV$ method = 'R'
+      EXCEPTIONS OTHERS = 9.
+    " The row is written by an update task: without COMMIT it is rolled back.
+    COMMIT WORK AND WAIT.
+    SELECT SINGLE rfcoptions FROM rfcdes WHERE rfcdest = $ERPL_DEST$ INTO @DATA(o).
+    out->write( |setup subrc={ sy-subrc } opts=[{ o }]| ).
+  ENDMETHOD.
+ENDCLASS.
+)ABAP";
+
 constexpr const char *kQueueDriver = R"ABAP(
 CLASS $ERPL_CLASS$ DEFINITION PUBLIC FINAL CREATE PUBLIC.
   PUBLIC SECTION.
@@ -370,6 +392,18 @@ std::string RenderSchedule(long long minutes, bool remove, const std::string &no
      .Set("RFCD", RfcdLine(destination, "p_rfcd "))
      .Set("SERVER", ServerBlock(destination,
           "      out->write( |ERPL-CLI/{ lc_n } msg=ERROR: { lv_nodest }| ).\n"));
+    return t.Render();
+}
+
+std::string RenderDestination(const std::string &destination, const std::string &program_id,
+                              const std::string &gwservice, const std::string &nonce) {
+    const std::string cls = "ZCL_ERPL_REV_CLI_E" + nonce;
+    CheckClassName(cls);
+    Template t(kDestination);
+    // '...' literals: the parameters of the module are of type C.
+    t.Set("CLASS", cls).Set("DEST", Apostrophe(destination, "--destination"))
+     .Set("PROGRAM", Apostrophe(program_id, "--program-id"))
+     .Set("GWSERV", Apostrophe(gwservice, "--gwserv"));
     return t.Render();
 }
 

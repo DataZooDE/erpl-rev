@@ -105,6 +105,11 @@ std::string RenderSchedule(long long minutes, bool remove, const std::string &no
 // ZCL_ERPL_REV_CLIDRV for another server: it cannot be told which by itself.
 std::string RenderQueueDriver(const std::string &destination, const std::string &nonce);
 
+// Creates the type-T destination of one server and reads it back, like
+// ZCL_ERPL_REV_SETUP, which does this for ERPL_REV.
+std::string RenderDestination(const std::string &destination, const std::string &program_id,
+                              const std::string &gwservice, const std::string &nonce);
+
 // Counts the periodic ERPL_REV_DELTA jobs actually present in TBTCO. Scheduling
 // happens in a background job, so "submitted" is not evidence that anything was
 // scheduled -- this is what turns it into evidence.

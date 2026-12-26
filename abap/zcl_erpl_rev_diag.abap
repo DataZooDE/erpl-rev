@@ -39,5 +39,22 @@ CLASS zcl_erpl_rev_diag IMPLEMENTATION.
       ID 'P_GROUP'  DUMMY
       ID 'ACTVT'    FIELD '02'.
     out->write( |s_develop create={ lv_create } change={ sy-subrc } user={ sy-uname }| ).
+
+    " Every erpl-rev destination and who answers there. Codes only: older command
+    " lines search the whole output for words of an error message.
+    SELECT rfcdest, rfcoptions FROM rfcdes
+      WHERE rfcdest LIKE 'ERPL/_REV%' ESCAPE '/' AND rfctype = 'T'
+      ORDER BY rfcdest INTO TABLE @DATA(lt_dest).
+    out->write( |destinations count={ lines( lt_dest ) }| ).
+    SELECT COUNT(*) FROM tfdir
+      WHERE funcname LIKE 'Z/_DUCKDB/_%' ESCAPE '/' INTO @DATA(lv_modules).
+    out->write( |functions count={ lv_modules }| ).
+    LOOP AT lt_dest INTO DATA(ls_dest).
+      DATA(ls_srv) = zcl_erpl_rev_util=>probe_server( iv_dest = ls_dest-rfcdest iv_rounds = 4 ).
+      out->write( |server={ ls_dest-rfcdest } rc={ ls_srv-rc } id={ ls_srv-id } | &&
+                  |says={ COND string( WHEN ls_srv-says IS INITIAL THEN `-` ELSE ls_srv-says ) } | &&
+                  |two={ COND string( WHEN ls_srv-two = abap_true THEN `1` ELSE `0` ) } | &&
+                  |opts=[{ ls_dest-rfcoptions }]| ).
+    ENDLOOP.
   ENDMETHOD.
 ENDCLASS.

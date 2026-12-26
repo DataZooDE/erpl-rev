@@ -43,6 +43,8 @@ struct Options : cli::ConnOptions {
     std::string transport;
     std::string program_id;   // gateway PROGRAM_ID, default ERPL_REV
     std::string gwhost, gwserv;
+    // The name of the server this call is about; empty = ERPL_REV.
+    std::string destination;
     bool package_set = false, program_set = false, transport_set = false;
     bool gwhost_set = false, gwserv_set = false;
     // Name of the erpl-tunnel secret the SERVER reaches the gateway through,
@@ -93,7 +95,17 @@ struct Check {
     Status status = Status::Unknown;
 };
 
+// One erpl-rev destination as ZCL_ERPL_REV_DIAG saw it.
+struct ServerSeen {
+    std::string name, id, says, opts;
+    int rc = 0;
+    bool two = false;   // two servers answer under it
+};
+
 struct Diagnosis {
+    std::vector<ServerSeen> servers;
+    bool lists_servers = false;   // the probe is of this version or newer
+    int functions = 0;            // Z_DUCKDB_* modules present
     std::vector<Check> checks;
     bool have_uvx = false;
     bool adt_reachable = false;
@@ -128,6 +140,8 @@ struct Plan {
     // the stale class, which re-asserts the old values and fails the check
     // against the requested ones.
     bool refresh_setup_class = false;
+    // Create the destination of another server than ERPL_REV, and only that.
+    bool create_destination = false;
     std::string target_package;        // resolved "$TMP" or ZERPL_CORE
     bool needs_transport = false;      // the package is transportable
     std::string transport;             // the request to record on; empty for $TMP
@@ -140,6 +154,13 @@ struct Plan {
 };
 
 Plan MakePlan(const Diagnosis &d, const Options &o);
+
+// What the output of ZCL_ERPL_REV_DIAG says, with `destination` the server
+// asked about: probe_present, destination_ok, lists_servers, functions, servers.
+void ReadProbe(const std::string &output, const std::string &destination, Diagnosis &d);
+
+// erpl-rev-basis-handout.md, with the name for another server than ERPL_REV.
+std::string HandoutName(const std::string &destination);
 
 // Why --package and --transport cannot both be honoured, or "" when they can.
 // Pure and diagnosis-free, so setup can refuse a bad pair of flags before it
