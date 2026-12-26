@@ -19,6 +19,10 @@ TYPE-POOLS icon.   " icon_led_green / _red / _yellow, icon_alarm, icon_delete fo
 " ── Run delta now ─────────────────────────────────────────────────────────────
 SELECTION-SCREEN BEGIN OF BLOCK run WITH FRAME TITLE t_run.
   SELECTION-SCREEN BEGIN OF LINE.
+    SELECTION-SCREEN COMMENT 1(28) c_rfcd FOR FIELD p_rfcd MODIF ID rfc.
+    PARAMETERS p_rfcd TYPE rfcdest DEFAULT 'ERPL_REV' MODIF ID rfc.
+  SELECTION-SCREEN END OF LINE.
+  SELECTION-SCREEN BEGIN OF LINE.
   SELECTION-SCREEN COMMENT 1(28) c_tgt FOR FIELD p_tgt.
   PARAMETERS p_tgt TYPE string.
   " The load type for a named target. The daemon detaches oversized cycles as
@@ -82,6 +86,7 @@ SELECTION-SCREEN END OF BLOCK sch.
 
 INITIALIZATION.
   t_run   = 'Run delta now'.
+  c_rfcd  = 'erpl-rev server (destination)'.
   c_tgt   = 'Target (one table)'.
   c_tgt2  = 'Blank = run every DUE target; or name one to run it now (ignores cadence).'.
   c_once  = 'One tick, then stop  (the job step for periodic delta)'.
@@ -98,6 +103,15 @@ INITIALIZATION.
 
 " The loop interval/duration only apply to "Keep ticking".
 AT SELECTION-SCREEN OUTPUT.
+  " Which server: shown only where there is a choice.
+  IF p_rfcd = 'ERPL_REV' AND zcl_erpl_rev_util=>has_several_servers( ) = abap_false.
+    LOOP AT SCREEN.
+      IF screen-group1 = 'RFC'.
+        screen-active = '0'.
+        MODIFY SCREEN.
+      ENDIF.
+    ENDLOOP.
+  ENDIF.
   LOOP AT SCREEN.
     IF screen-group1 = 'LOP'.
       screen-input = COND i( WHEN p_loop = abap_true THEN 1 ELSE 0 ).
@@ -115,6 +129,28 @@ AT SELECTION-SCREEN ON HELP-REQUEST FOR p_min.
   MESSAGE 'Background-job period in minutes (minimum 1). For sub-minute, use "Keep ticking" instead.' TYPE 'I'.
 
 START-OF-SELECTION.
+  " The periodic job starts this report without values: it finds its server in
+  " its own name, <destination>_DELTA.
+  IF sy-batch = abap_true AND p_rfcd = 'ERPL_REV'.
+    DATA lv_own TYPE tbtcm-jobname.
+    CALL FUNCTION 'GET_JOB_RUNTIME_INFO'
+      IMPORTING jobname = lv_own
+      EXCEPTIONS OTHERS = 1.
+    IF sy-subrc = 0.
+      DATA(lv_name) = condense( CONV string( lv_own ) ).
+      IF lv_name CP '*_DELTA'.
+        DATA(lv_of) = substring( val = lv_name len = strlen( lv_name ) - 6 ).
+        " A job of this name that belongs to no destination stays at ERPL_REV.
+        IF zcl_erpl_rev_util=>use_destination( lv_of ) IS INITIAL.
+          p_rfcd = lv_of.
+        ENDIF.
+      ENDIF.
+    ENDIF.
+  ENDIF.
+  DATA(lv_nodest) = zcl_erpl_rev_util=>use_destination( p_rfcd ).
+  IF lv_nodest IS NOT INITIAL.
+    MESSAGE lv_nodest TYPE 'E'.
+  ENDIF.
   " Scheduling actions are setup, not a run: do them and stop.
   IF p_unsch = abap_true.
     WRITE: / icon_delete AS ICON, zcl_erpl_rev_delta=>schedule( iv_remove = abap_true ).
@@ -217,7 +253,7 @@ FORM restart_daemon_if_stale.
   DATA lv_rows TYPE string.
   DATA lv_err  TYPE string.
 
-  CALL FUNCTION 'Z_DUCKDB_QUERY' DESTINATION 'ERPL_REV'
+  CALL FUNCTION 'Z_DUCKDB_QUERY' DESTINATION zcl_erpl_rev_util=>gv_dest
     EXPORTING iv_sql = |SELECT count(*) AS c FROM _erpl_rev_daemon | &&
                        |WHERE id=1 AND status='RUNNING' | &&
                        |AND (heartbeat_ts IS NULL | &&
@@ -231,7 +267,8 @@ FORM restart_daemon_if_stale.
     RETURN.   " either not running, or running and healthy
   ENDIF.
 
-  DATA lv_jobname TYPE tbtcjob VALUE 'ERPL_REV_DAEMON'.
+  DATA lv_jobname TYPE tbtcjob-jobname.
+  lv_jobname = zcl_erpl_rev_util=>job_name( 'DAEMON' ).
   DATA lv_jobcount TYPE tbtcjob-jobcount.
   CALL FUNCTION 'JOB_OPEN'
     EXPORTING jobname = lv_jobname
@@ -239,7 +276,8 @@ FORM restart_daemon_if_stale.
     EXCEPTIONS OTHERS = 1.
   IF sy-subrc <> 0. RETURN. ENDIF.
 
-  SUBMIT z_erpl_rev_daemon VIA JOB lv_jobname NUMBER lv_jobcount AND RETURN.
+  SUBMIT z_erpl_rev_daemon WITH p_rfcd = zcl_erpl_rev_util=>gv_dest
+    VIA JOB lv_jobname NUMBER lv_jobcount AND RETURN.
 
   CALL FUNCTION 'JOB_CLOSE'
     EXPORTING jobname = lv_jobname jobcount = lv_jobcount strtimmed = abap_true

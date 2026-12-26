@@ -281,7 +281,7 @@ single 1-minute job drives mixed cadences (a `micro:120` target every ~2 min, a
 Install/remove the job from the report (or `Z_ERPL_REV_REPLICATE`'s Delta tab):
 
 - `Z_ERPL_REV_DELTA` with **`p_sched`** + **`p_min`** → installs a periodic job
-  `ERPL_REV_DELTA` that starts now and repeats every `p_min` minutes (`1` = every
+  `ERPL_REV_DELTA` (`<destination>_DELTA` for [another server](server.md#a-second-server-at-the-same-sap-system)) that starts now and repeats every `p_min` minutes (`1` = every
   minute, `30` = every 30 min). Re-running it just re-times the job.
 - **`p_unsch`** → removes the job.
 - Programmatically: `zcl_erpl_rev_delta=>schedule( iv_minutes = 1 )` /

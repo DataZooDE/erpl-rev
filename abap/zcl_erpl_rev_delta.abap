@@ -285,7 +285,6 @@ CLASS zcl_erpl_rev_delta DEFINITION PUBLIC FINAL CREATE PUBLIC.
                 ev_warn    TYPE abap_bool.
 
   PRIVATE SECTION.
-    CONSTANTS c_dest TYPE rfcdest VALUE 'ERPL_REV'.
 
     "! SQL string-literal escaping (single quotes doubled).
     CLASS-METHODS q IMPORTING iv TYPE csequence RETURNING VALUE(rv) TYPE string.
@@ -1724,7 +1723,7 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     DATA lv_msg TYPE c LENGTH 255.
     CLEAR: ev_rows, ev_ins, ev_upd, ev_del, ev_error.
     ev_done = abap_false.
-    CALL FUNCTION 'Z_DUCKDB_APE_RUN' DESTINATION c_dest
+    CALL FUNCTION 'Z_DUCKDB_APE_RUN' DESTINATION zcl_erpl_rev_util=>gv_dest
       EXPORTING iv_target      = CONV string( iv_target )
                 iv_package     = iv_package
                 iv_batch_index = CONV string( iv_batch )
@@ -1895,7 +1894,7 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
   METHOD snapshot_merge.
     DATA: lv_ins TYPE string, lv_upd TYPE string, lv_del TYPE string.
     DATA lv_msg TYPE c LENGTH 255.
-    CALL FUNCTION 'Z_DUCKDB_SNAPSHOT_MERGE' DESTINATION c_dest
+    CALL FUNCTION 'Z_DUCKDB_SNAPSHOT_MERGE' DESTINATION zcl_erpl_rev_util=>gv_dest
       EXPORTING  iv_target  = CONV string( iv_target )
                  iv_staging = CONV string( iv_staging )
                  iv_keys    = iv_keys
@@ -2017,12 +2016,12 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD schedule.
-    CONSTANTS lc_job TYPE btcjob VALUE 'ERPL_REV_DELTA'.
+    DATA(lv_job) = zcl_erpl_rev_util=>job_name( 'DELTA' ).
     " Remove any existing scheduled/released/ready periodic job of this name first
     " (status S=scheduled, R=released/ready, Y=ready, P=planned), so a re-schedule
     " just re-times it instead of stacking duplicates.
     SELECT jobname, jobcount FROM tbtco
-      WHERE jobname = @lc_job AND status IN ( 'S', 'R', 'Y', 'P' )
+      WHERE jobname = @lv_job AND status IN ( 'S', 'R', 'Y', 'P' )
       INTO TABLE @DATA(lt_old).
     LOOP AT lt_old INTO DATA(ls_old).
       CALL FUNCTION 'BP_JOB_DELETE'
@@ -2037,21 +2036,21 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     DATA(lv_removed) = lines( lt_old ).
 
     IF iv_remove = abap_true.
-      rv_msg = |unscheduled: removed { lv_removed } '{ lc_job }' job(s).|.
+      rv_msg = |unscheduled: removed { lv_removed } '{ lv_job }' job(s).|.
       RETURN.
     ENDIF.
 
     DATA(lv_min) = COND i( WHEN iv_minutes > 0 THEN iv_minutes ELSE 1 ).
     DATA lv_jc TYPE btcjobcnt.
     CALL FUNCTION 'JOB_OPEN'
-      EXPORTING jobname = lc_job IMPORTING jobcount = lv_jc EXCEPTIONS OTHERS = 1.
+      EXPORTING jobname = lv_job IMPORTING jobcount = lv_jc EXCEPTIONS OTHERS = 1.
     IF sy-subrc <> 0. rv_msg = |ERROR: JOB_OPEN subrc { sy-subrc }|. RETURN. ENDIF.
 
     " The job step: report Z_ERPL_REV_DELTA with its defaults (p_once -> one tick over
     " every DUE target). JOB_SUBMIT (an FM) is used rather than `SUBMIT … VIA JOB` so
     " it also works when scheduled from a non-dialog context.
     CALL FUNCTION 'JOB_SUBMIT'
-      EXPORTING authcknam = sy-uname jobcount = lv_jc jobname = lc_job report = 'Z_ERPL_REV_DELTA'
+      EXPORTING authcknam = sy-uname jobcount = lv_jc jobname = lv_job report = 'Z_ERPL_REV_DELTA'
       EXCEPTIONS OTHERS = 1.
     IF sy-subrc <> 0. rv_msg = |ERROR: JOB_SUBMIT subrc { sy-subrc }|. RETURN. ENDIF.
 
@@ -2059,12 +2058,12 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     " explicit start date/time + PRDMINS is the canonical way to create a PERIODIC
     " job (more reliable than STRTIMMED, which is geared to a one-off immediate run).
     CALL FUNCTION 'JOB_CLOSE'
-      EXPORTING jobcount = lv_jc jobname = lc_job
+      EXPORTING jobcount = lv_jc jobname = lv_job
                 sdlstrtdt = sy-datum sdlstrttm = sy-uzeit prdmins = lv_min
       EXCEPTIONS OTHERS = 1.
     IF sy-subrc <> 0. rv_msg = |ERROR: JOB_CLOSE subrc { sy-subrc }|. RETURN. ENDIF.
 
-    rv_msg = |scheduled '{ lc_job }' to run every { lv_min } min| &&
+    rv_msg = |scheduled '{ lv_job }' to run every { lv_min } min| &&
              COND string( WHEN lv_removed > 0 THEN | (replaced { lv_removed } old)| ELSE `` ) &&
              |; monitor/stop in SM37.|.
   ENDMETHOD.
@@ -2085,7 +2084,7 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
 
   METHOD plan_json.
     DATA lv_msg TYPE c LENGTH 255.
-    CALL FUNCTION 'Z_DUCKDB_PLAN' DESTINATION c_dest
+    CALL FUNCTION 'Z_DUCKDB_PLAN' DESTINATION zcl_erpl_rev_util=>gv_dest
       EXPORTING iv_action = iv_action
                 iv_target = iv_target
                 iv_params = iv_params

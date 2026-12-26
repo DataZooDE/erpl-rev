@@ -2,6 +2,26 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
   PUBLIC SECTION.
     CONSTANTS c_dest TYPE rfcdest VALUE 'ERPL_REV'.
 
+    "! The destination of the erpl-rev server this session works with. Every call
+    "! goes there. More than one server can work at one SAP system, each with its
+    "! own destination; a job or a submitted report is a new session, so whoever
+    "! starts one passes this on (parameter p_rfcd of the reports).
+    CLASS-DATA gv_dest TYPE rfcdest VALUE 'ERPL_REV' READ-ONLY.
+
+    "! Choose the server. Empty means ERPL_REV. Returns '' or why it cannot be.
+    CLASS-METHODS use_destination
+      IMPORTING iv_dest         TYPE csequence
+      RETURNING VALUE(rv_error) TYPE string.
+
+    "! The background job of this server: ERPL_REV_DELTA, ERPL_REV_QA_DAEMON, ...
+    CLASS-METHODS job_name
+      IMPORTING iv_what   TYPE csequence
+      RETURNING VALUE(rv) TYPE btcjob.
+
+    "! More than one erpl-rev destination in this system?
+    CLASS-METHODS has_several_servers
+      RETURNING VALUE(rv) TYPE abap_bool.
+
     "! aRFC end-of-task callback for the ingest pipeline (must be public for
     "! `CALLING me->on_end ON END OF TASK`). Not for external use.
     METHODS on_end IMPORTING p_task TYPE clike.
@@ -512,10 +532,44 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     ENDLOOP.
   ENDMETHOD.
 
+  METHOD use_destination.
+    DATA(lv_d) = to_upper( condense( CONV string( iv_dest ) ) ).
+    IF lv_d IS INITIAL.
+      lv_d = c_dest.
+    ENDIF.
+    IF lv_d <> c_dest.
+      IF lv_d NP 'ERPL_REV*' OR strlen( lv_d ) > 25.
+        rv_error = |{ lv_d } is not an erpl-rev destination: ERPL_REV, or a name | &&
+                   |that starts with it, at most 25 characters|.
+        RETURN.
+      ENDIF.
+      DATA lv_dest TYPE rfcdes-rfcdest.
+      lv_dest = lv_d.
+      SELECT SINGLE rfcdest FROM rfcdes
+        WHERE rfcdest = @lv_dest AND rfctype = 'T' INTO @lv_dest.
+      IF sy-subrc <> 0.
+        rv_error = |there is no destination { lv_d } of type T (erpl-rev setup --destination { lv_d })|.
+        RETURN.
+      ENDIF.
+    ENDIF.
+    gv_dest = lv_d.
+  ENDMETHOD.
+
+  METHOD job_name.
+    rv = |{ gv_dest }_{ iv_what }|.
+  ENDMETHOD.
+
+  METHOD has_several_servers.
+    DATA lv_n TYPE i.
+    SELECT COUNT(*) FROM rfcdes
+      WHERE rfcdest LIKE 'ERPL/_REV%' ESCAPE '/' AND rfctype = 'T' INTO @lv_n.
+    rv = xsdbool( lv_n > 1 ).
+  ENDMETHOD.
+
   METHOD query.
     DATA: lv_cnt TYPE string,
           lv_msg TYPE c LENGTH 255.
-    CALL FUNCTION 'Z_DUCKDB_QUERY' DESTINATION c_dest
+    CALL FUNCTION 'Z_DUCKDB_QUERY' DESTINATION gv_dest
       EXPORTING  iv_sql       = iv_sql
       IMPORTING  ev_columns   = rs-columns
                  ev_rows      = rs-rows
@@ -822,7 +876,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     DATA lv_msg TYPE c LENGTH 255.
     CALL FUNCTION 'Z_DUCKDB_INGEST'
       STARTING NEW TASK lv_task
-      DESTINATION c_dest
+      DESTINATION gv_dest
       CALLING me->on_end ON END OF TASK
       EXPORTING iv_target   = CONV string( iv_target )
                 iv_mode     = iv_mode
@@ -913,7 +967,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     " would otherwise have worked.
     TRY.
         DATA lv_drift TYPE string.
-        CALL FUNCTION 'Z_DUCKDB_PLAN' DESTINATION c_dest
+        CALL FUNCTION 'Z_DUCKDB_PLAN' DESTINATION gv_dest
           EXPORTING iv_action = 'DRIFT'
                     " The REAL target, not whatever this call happens to be writing into.
           " A delta cycle stages into <target>__stg_<run>, so asking DRIFT about
@@ -1540,7 +1594,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     DATA lv_msg TYPE c LENGTH 255.
     DATA(lv_sent) = compress_payload( iv_xdata ).
     DATA(lv_was_compressed) = xsdbool( xstrlen( lv_sent ) <> xstrlen( iv_xdata ) ).
-    CALL FUNCTION 'Z_DUCKDB_INGEST' DESTINATION c_dest
+    CALL FUNCTION 'Z_DUCKDB_INGEST' DESTINATION gv_dest
       EXPORTING  iv_target   = CONV string( iv_target )
                  iv_mode     = iv_mode
                  iv_keys     = iv_keys
@@ -1631,7 +1685,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     DATA: lv_handle TYPE string, lv_cols TYPE string,
           lv_err TYPE string, lv_msg TYPE c LENGTH 255.
 
-    CALL FUNCTION 'Z_DUCKDB_OPEN' DESTINATION c_dest
+    CALL FUNCTION 'Z_DUCKDB_OPEN' DESTINATION gv_dest
       EXPORTING iv_sql = iv_sql
       IMPORTING ev_handle = lv_handle ev_columns = lv_cols ev_error = lv_err
       EXCEPTIONS system_failure = 1 MESSAGE lv_msg
@@ -1654,7 +1708,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
           lv_capped TYPE abap_bool.
     DO.
       CLEAR: lv_xdata, lv_done, lv_fetched, lv_err.
-      CALL FUNCTION 'Z_DUCKDB_FETCH' DESTINATION c_dest
+      CALL FUNCTION 'Z_DUCKDB_FETCH' DESTINATION gv_dest
         EXPORTING iv_handle = lv_handle iv_page_rows = CONV string( iv_page )
         IMPORTING ev_xdata = lv_xdata ev_fetched = lv_fetched
                   ev_done = lv_done ev_error = lv_err
@@ -1690,7 +1744,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     rs-truncated = lv_capped.
 
     " Always CLOSE (frees the server-side cursor + its connection).
-    CALL FUNCTION 'Z_DUCKDB_CLOSE' DESTINATION c_dest
+    CALL FUNCTION 'Z_DUCKDB_CLOSE' DESTINATION gv_dest
       EXPORTING iv_handle = lv_handle IMPORTING ev_error = lv_err
       EXCEPTIONS OTHERS = 0.
   ENDMETHOD.
@@ -1841,6 +1895,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
       WITH p_tab = iv_tab WITH p_tgt = iv_target WITH p_where = cs_state-predicate
       WITH p_cols = iv_columns WITH p_init = iv_init WITH p_batch = iv_batch
       WITH p_parm = iv_params
+      WITH p_rfcd = gv_dest
       VIA JOB lv_jn NUMBER lv_jc AND RETURN.
 
     CALL FUNCTION 'JOB_CLOSE' EXPORTING jobcount = lv_jc jobname = lv_jn strtimmed = abap_true

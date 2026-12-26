@@ -307,7 +307,8 @@ CLASS zcl_erpl_rev_clidrv IMPLEMENTATION.
           zcl_erpl_rev_util=>query(
             |UPDATE _erpl_rev_daemon SET max_workers={ lv_wrk } WHERE id=1| ).
         ENDIF.
-        DATA lv_djn TYPE tbtcjob-jobname VALUE 'ERPL_REV_DAEMON'.
+        DATA lv_djn TYPE tbtcjob-jobname.
+        lv_djn = zcl_erpl_rev_util=>job_name( 'DAEMON' ).
         DATA lv_djc TYPE tbtcjob-jobcount.
         CALL FUNCTION 'JOB_OPEN' EXPORTING jobname = lv_djn
           IMPORTING jobcount = lv_djc EXCEPTIONS OTHERS = 1.
@@ -316,6 +317,7 @@ CLASS zcl_erpl_rev_clidrv IMPLEMENTATION.
         ELSE.
           DATA(lv_ts) = COND i( WHEN lv_tick > 0 THEN lv_tick ELSE 2 ).
           SUBMIT z_erpl_rev_daemon WITH p_secs = lv_ts WITH p_dur = 0
+            WITH p_rfcd = zcl_erpl_rev_util=>gv_dest
             VIA JOB lv_djn NUMBER lv_djc AND RETURN.
           CALL FUNCTION 'JOB_CLOSE' EXPORTING jobcount = lv_djc jobname = lv_djn
                                               strtimmed = abap_true EXCEPTIONS OTHERS = 1.

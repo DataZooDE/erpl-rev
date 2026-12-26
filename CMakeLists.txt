@@ -453,6 +453,7 @@ if(TRUE)  # tests always build; DuckDB is in-tree
     test/test_payload.cpp
     test/test_telemetry.cpp
     test/test_abap_codegen.cpp
+    test/test_abap_destination.cpp
     test/test_cli_common.cpp
     test/test_cmd_queue.cpp
     test/test_concurrency.cpp

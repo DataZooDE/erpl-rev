@@ -1,0 +1,105 @@
+// More than one server at one SAP system: every call, job and report of the
+// delivered ABAP has to stay with the server of its session.
+//
+// There is no ABAP compiler here. These read the delivered sources as text:
+// they show that no place was forgotten, not that the code compiles or works.
+#include <catch2/catch_test_macros.hpp>
+
+#include <regex>
+#include <string>
+#include <vector>
+
+#include "abap_assets.hpp"
+
+using namespace erpl_rev;
+
+namespace {
+
+// The source without its comments: full lines starting with * and the rest of
+// a line after a double quote outside a literal.
+std::string Code(std::string_view text) {
+    std::string out;
+    char quote = 0;
+    bool comment = false, start = true;
+    for (char c : text) {
+        if (c == '\n') { out += c; quote = 0; comment = false; start = true; continue; }
+        if (start && c == '*') comment = true;
+        start = false;
+        if (comment) continue;
+        if (quote) { if (c == quote) quote = 0; }
+        else if (c == '\'' || c == '`' || c == '|') quote = c;
+        else if (c == '"') { comment = true; continue; }
+        out += c;
+    }
+    return out;
+}
+
+std::string Source(const std::string &name) {
+    for (const auto &a : abap::ProductionAssets())
+        if (a.name == name) return Code(a.text);
+    FAIL("no such asset " << name);
+    return {};
+}
+
+const std::vector<std::string> kReports = {"Z_ERPL_REV_REPLICATE", "Z_ERPL_REV_DELTA",
+                                           "Z_ERPL_REV_DAEMON", "Z_ERPL_REV_SQL",
+                                           "Z_ERPL_REV_REPL_WORKER"};
+
+} // namespace
+
+TEST_CASE("abap: no call goes to a fixed destination", "[destination][abap]") {
+    const std::regex dest(R"(\bDESTINATION\s+([^\s.]+))");
+    for (const auto &a : abap::ProductionAssets()) {
+        // The probe asks each destination by name; the setup class creates ERPL_REV.
+        if (a.name == "ZCL_ERPL_REV_DIAG" || a.name == "ZCL_ERPL_REV_SETUP" ||
+            a.name == "ZCL_ERPL_REV_MKFM") continue;
+        const std::string code = Code(a.text);
+        for (std::sregex_iterator i(code.begin(), code.end(), dest), end; i != end; ++i) {
+            const std::string to = (*i)[1];
+            INFO(a.name << ": DESTINATION " << to);
+            CHECK((to == "gv_dest" || to == "zcl_erpl_rev_util=>gv_dest"));
+        }
+    }
+}
+
+TEST_CASE("abap: no job has a fixed name", "[destination][abap]") {
+    const std::regex job(R"(['`|]ERPL_REV_(DELTA|DAEMON|CYCLE)\b)");
+    for (const auto &a : abap::ProductionAssets()) {
+        INFO(a.name);
+        CHECK_FALSE(std::regex_search(Code(a.text), job));
+    }
+}
+
+TEST_CASE("abap: a submitted report gets the destination", "[destination][abap]") {
+    const std::regex submit(
+        R"(SUBMIT\s+z_erpl_rev_(replicate|delta|daemon|sql|repl_worker)\b([^.]*)\.)",
+        std::regex::icase);
+    int seen = 0;
+    for (const auto &a : abap::ProductionAssets()) {
+        const std::string code = Code(a.text);
+        for (std::sregex_iterator i(code.begin(), code.end(), submit), end; i != end; ++i) {
+            ++seen;
+            INFO(a.name << ": " << i->str());
+            CHECK(std::regex_search(i->str(), std::regex(R"(p_rfcd\s*=\s*(zcl_erpl_rev_util=>)?gv_dest)")));
+        }
+    }
+    CHECK(seen == 4);
+}
+
+TEST_CASE("abap: every report takes the destination before its first call", "[destination][abap]") {
+    for (const auto &name : kReports) {
+        INFO(name);
+        const std::string code = Source(name);
+        CHECK(std::regex_search(code, std::regex(R"(p_rfcd\s+TYPE rfcdest DEFAULT 'ERPL_REV')")));
+        // The console runs its queries on the screen and never leaves it.
+        const auto from = code.find(name == "Z_ERPL_REV_SQL" ? "\nAT SELECTION-SCREEN.\n"
+                                                             : "\nSTART-OF-SELECTION.");
+        REQUIRE(from != std::string::npos);
+        std::smatch use, call;
+        const std::string events = code.substr(from);
+        REQUIRE(std::regex_search(events, use, std::regex(R"(use_destination\( p_rfcd \))")));
+        if (std::regex_search(events, call,
+                              std::regex(R"(PERFORM |CALL FUNCTION 'Z_DUCKDB|zcl_erpl_rev_(delta|cdc)=>|zcl_erpl_rev_util=>(query|replicate))")))
+            CHECK(use.position() < call.position());
+    }
+}
