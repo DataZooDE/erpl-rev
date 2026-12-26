@@ -810,8 +810,10 @@ int main(int argc, char **argv) {
         // shutdown, so the metrics thread would outlive the bridge it holds a
         // reference to and keep serving scrapes against destroyed memory --
         // the same use-after-free the success path was fixed for, on the branch
-        // taken precisely when things have gone wrong.
+        // taken precisely when things have gone wrong. And the bridge is destroyed
+        // here too: left to exit, its checkpoint crashes (see ShutdownHandlers above).
         StopMetricsServer();
+        ShutdownHandlers();
         return 1;
     }
 }
