@@ -4,6 +4,18 @@ What changes for a system that is **already replicating**, in the order it will 
 you. If you are installing for the first time, read [`INSTALL.md`](INSTALL.md)
 instead — none of this applies to an empty system.
 
+## Several servers at one SAP system
+
+Nothing to do for a single server: names, jobs and triggers stay as they are.
+
+The ABAP objects are shared, so upgrade them once, first, with plain
+`erpl-rev setup` at a quiet moment (activating can end a running job). Then
+upgrade each server. There is nothing to migrate. On a system that works, this
+`setup` only deploys the objects: it does not regenerate the function modules or
+recreate the destination. Earlier versions of `setup` did not upgrade a working
+system at all. A second server is added with
+[`setup --destination`](server.md#a-second-server-at-the-same-sap-system).
+
 ## Columns named like an SQL word, and names with a slash
 
 Columns such as `PRIMARY`, `ORDER` or `GROUP`, and columns such as `/BIC/ZFIELD`,

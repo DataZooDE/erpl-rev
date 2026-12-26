@@ -129,6 +129,20 @@ rows are missing.
 the provisioning, which would recreate the shadow table and reset the position,
 discarding every change captured since.
 
+## Adding and removing a server
+
+Adding is described in [`server.md`](server.md#a-second-server-at-the-same-sap-system).
+To remove `ERPL_REV_QA`, in this order, with the server still running:
+
+```bash
+erpl-rev sync schedule --remove --destination ERPL_REV_QA
+erpl-rev daemon stop --destination ERPL_REV_QA
+erpl-rev sync drop <target> --destination ERPL_REV_QA     # APE targets: erases the subscription
+```
+
+Then tear down its trigger targets (ABAP lines in [`cdc.md`](cdc.md#with-a-second-server)),
+stop the server, delete the destination in SM59 and its `reginfo` line.
+
 ## Watching it
 
 A healthy target: the daemon is ticking (or the periodic job runs), status is
@@ -229,6 +243,7 @@ The release gate and the full test lanes are in [`testing.md`](testing.md).
 | APE subset drift | registered `--columns` changed since the target was built | `sync drop` + re-register with the intended set |
 | `erase unverified` after drop | SAP erasure could not be confirmed | local registration is removed; verify the subscription in SAP (`DHAPE_SUBSCR`) and erase it there if it survives |
 | Daemon not ticking | see [daemon.md](daemon.md) | |
+| `Table ... __snap does not exist`, or rows in the wrong database | two servers under one program ID | stop one, or [give it its own name](server.md#a-second-server-at-the-same-sap-system) |
 
 Everything above is visible in `erpl_rev_run_stats` and
 `_erpl_rev_delta_state`; [control-tables.md](control-tables.md) documents both.

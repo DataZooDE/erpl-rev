@@ -31,6 +31,10 @@ logs in to.
 *type-T* destination (T for TCP/IP), set to *registered server* mode, which means it
 waits for erpl-rev to connect rather than trying to start anything.
 
+Several servers at one SAP system each have their own destination, and that name
+is also their program ID. See
+[`server.md`](server.md#a-second-server-at-the-same-sap-system).
+
 **reginfo** — the gateway's allow-list: which program IDs may register, from which
 hosts. Changing it is a Basis job. A permissive one lets anything register; the one
 you want names your host and denies the rest.

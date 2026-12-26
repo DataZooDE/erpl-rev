@@ -33,6 +33,10 @@ P TP=* HOST=*local* ACCESS=*local* CANCEL=*local*
 D TP=*
 ```
 - `TP` = the PROGRAM_ID (exact, no `*`).
+- [A second server](server.md#a-second-server-at-the-same-sap-system) gets a second
+  line of its own, before `D TP=*`, and may run under its own service user. The
+  ABAP objects and the `S_RFC` role are the same for all. Its jobs and its state
+  file carry its name.
 - `HOST` = the host(s) the server runs on (FQDN/IP; comma-list if HA). No `*`.
 - `CANCEL` = who may cancel the registration (keep tight).
 - Keep `gw/acl_mode=1` (default) so the ACL is enforced.

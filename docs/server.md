@@ -109,7 +109,15 @@ running, `--destination` (or `ERPL_REV_DESTINATION`) says which; without it,
 another stops and changes nothing.
 
 Never start two servers under one program ID: the gateway spreads the calls over
-both, and loads fail or land in the wrong database.
+both, and loads fail or land in the wrong database. A load and a change of
+triggers ping the server first and stop if two answer. `doctor` says so too. Both
+can only notice what they see in those pings, and two servers older than this
+version cannot be told apart.
+
+`setup --destination` creates the destination and nothing else. It never changes
+`ERPL_REV`. It stops if the ABAP objects are older than the command line, and if
+the destination exists with other values (`--program-id` or `--gwserv` change it).
+To remove a server, see [`operations.md`](operations.md#adding-and-removing-a-server).
 
 If this host has no route to the gateway at all, there is a tunnel —
 [`tunnel.md`](tunnel.md), which opens by telling you that you probably do not need it.

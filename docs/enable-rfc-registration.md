@@ -97,6 +97,10 @@ Reference: the SAP-shipped registered dest `SAPLOCALGWREG` is `a=NABAP1 g=sapgw0
 (`authority_not_available` is NOT a problem here — DEVELOPER returns subrc=0. If
 you ever do hit it, fall back to SAP\* / SM59 GUI.)
 
+A [second server](server.md#a-second-server-at-the-same-sap-system) needs a
+destination and a `P TP=` line of its own: `erpl-rev setup --destination <name>`
+creates the first and writes the second.
+
 ## Debugging tip
 
 `uvx erpl-adt object run <CLASS>` returns **HTTP 500 "SAP server internal

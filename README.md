@@ -232,6 +232,9 @@ gateway is somewhere else.
 On a throwaway trial with `gw/acl_mode = 0` there is no ACL to satisfy and the two
 halves can happen in either order — see the [A4H appendix](docs/enable-rfc-registration.md).
 
+One SAP system can serve several erpl-rev servers, each with its own database:
+see [a second server](docs/server.md#a-second-server-at-the-same-sap-system).
+
 ### 4. Get your first table out
 
 ```bash
