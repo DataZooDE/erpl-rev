@@ -98,7 +98,9 @@ erpl-rev doctor --destination ERPL_REV_QA
 ```
 
 The program ID is the destination, unless a program ID is given at the same or a
-higher level (command line, then environment, then config file).
+higher level (command line, then environment, then config file). The program ID
+`ERPL_REV` is refused for every other server, and `setup` refuses a program ID that
+another destination already uses.
 
 **Separate:** the database file, the targets and their state, the schedule and
 daemon jobs, the triggers and their log tables, the APE subscriptions, the state

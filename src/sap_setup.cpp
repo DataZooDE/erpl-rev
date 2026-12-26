@@ -191,11 +191,14 @@ void ReadProbe(const std::string &output, const std::string &destination, Diagno
         d.servers.push_back(std::move(s));
     }
 
-    if (Second(destination)) {
-        const ServerSeen *s = FindServer(d, destination);
+    // With the list, the name in the answer is compared, for ERPL_REV too.
+    // An older probe says no more than that something answered.
+    if (d.lists_servers) {
+        const ServerSeen *s = FindServer(d, destination.empty() ? cli::kDefaultDestination
+                                                                : destination);
         d.destination_ok = s && Answers(*s);
     } else {
-        d.destination_ok = output.find("PONG") != std::string::npos;
+        d.destination_ok = !Second(destination) && output.find("PONG") != std::string::npos;
     }
 }
 
@@ -370,7 +373,7 @@ Diagnosis Diagnose(const Options &o) {
         } else {
             const ServerSeen *s = FindServer(d, NameOf(o.destination));
             add("sap.destination", title, Status::Fail,
-                Second(o.destination)
+                Second(o.destination) || d.lists_servers
                     ? (s ? "rc=" + std::to_string(s->rc) + ", the server there says it is " + s->says
                          : "there is no such destination")
                     : r.output.substr(0, 300),
@@ -556,6 +559,17 @@ Plan MakePlan(const Diagnosis &d, const Options &o) {
         // not; re-running with unchanged values rewrites identical source.
         p.refresh_setup_class = true;
         p.run_setup_class = true;
+    }
+
+    // Two servers under one program ID share the calls of both destinations.
+    if ((second || o.program_set) && p.blocked.empty()) {
+        for (const auto &s : d.servers)
+            if (s.name != NameOf(o.destination) && OptionOf(s.opts, "N") == o.program_id) {
+                p.blocked = "The destination " + s.name + " already uses the program id " +
+                            o.program_id + ". Two servers under one program id split the calls "
+                            "between them. Choose another --program-id.";
+                break;
+            }
     }
 
     if (p.target_package == "$TMP") {
@@ -1002,7 +1016,7 @@ int RunSetup(Options o) {
     const bool interactive = !o.non_interactive && cli::IsTty();
     Resolve(o, interactive);
     std::string bad = cli::CheckDestination(o.destination);
-    if (bad.empty()) bad = cli::CheckProgramId(o.program_id);
+    if (bad.empty()) bad = cli::CheckProgramId(o.program_id, o.destination);
     if (!bad.empty()) {
         std::fprintf(stderr, "erpl-rev setup: %s\n", bad.c_str());
         return 2;

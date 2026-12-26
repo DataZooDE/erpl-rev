@@ -544,7 +544,7 @@ int main(int argc, char **argv) {
         Env("ERPL_REV_PROGRAM_ID", ""), env_destination, "");
     // Refused before the database is opened.
     std::string bad = cli::CheckDestination(destination);
-    if (bad.empty()) bad = cli::CheckProgramId(program_id);
+    if (bad.empty()) bad = cli::CheckProgramId(program_id, destination);
     if (!bad.empty()) {
         log::get().Error("server", bad);
         return 2;

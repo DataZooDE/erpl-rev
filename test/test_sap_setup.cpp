@@ -571,3 +571,28 @@ TEST_CASE("the class that creates one destination", "[setup][destination]") {
                       ContainsSubstring("setup subrc="));
     CHECK(s.find("'ERPL_REV'") == std::string::npos);
 }
+
+TEST_CASE("the probe compares the name for ERPL_REV too", "[setup][destination]") {
+    CHECK_FALSE(Seen(Probe(ServerLine("ERPL_REV", 0, "ERPL_REV_QA"), 1), "ERPL_REV").destination_ok);
+    CHECK(Seen(Probe(ServerLine("ERPL_REV", 0, "-"), 1), "ERPL_REV").destination_ok);
+    // An older probe lists nothing: the answer is all there is.
+    CHECK(Seen("resp=[PONG from erpl-rev: hi]\n", "ERPL_REV").destination_ok);
+}
+
+TEST_CASE("a program id that another destination has is refused", "[setup][destination]") {
+    const auto two = Probe(ServerLine("ERPL_REV") + ServerLine("ERPL_REV_QA"), 2);
+    Options o = DefaultOptions();
+    o.program_id = "ERPL_REV_QA";
+    o.program_set = true;
+    CHECK_THAT(MakePlan(Seen(two, "ERPL_REV"), o).blocked, ContainsSubstring("ERPL_REV_QA"));
+
+    Options second = SecondOptions();
+    second.destination = "ERPL_REV_T2";
+    second.program_id = "MINE";
+    second.program_set = true;
+    const auto mine = Probe(ServerLine("ERPL_REV", 0, "", false, "MINE"), 1);
+    CHECK_THAT(MakePlan(Seen(mine, "ERPL_REV_T2"), second).blocked,
+               ContainsSubstring("destination ERPL_REV "));
+    // Without --program-id nothing changes for what is there already.
+    CHECK(MakePlan(Seen(two, "ERPL_REV"), DefaultOptions()).blocked.empty());
+}

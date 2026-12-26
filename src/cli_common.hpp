@@ -129,7 +129,7 @@ constexpr const char *kDefaultDestination = "ERPL_REV";
 
 // Turns `name` into capital letters. "" when it is allowed, else why not.
 std::string CheckDestination(std::string &name);
-std::string CheckProgramId(const std::string &program_id);
+std::string CheckProgramId(const std::string &program_id, const std::string &destination);
 
 // What a command works with: the name asked for (flag or environment), else
 // what the server says, else ERPL_REV. `why` is set when the two differ.

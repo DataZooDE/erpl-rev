@@ -347,10 +347,13 @@ std::string CheckDestination(std::string &name) {
            "with ERPL_REV_, at most 25 of A-Z, 0-9 and _, without __ and not ending in _.";
 }
 
-std::string CheckProgramId(const std::string &pid) {
-    if (!pid.empty() && pid.size() <= 64 && pid.find_first_of(" \t\r\n") == std::string::npos)
-        return {};
-    return "'" + pid + "' is not a program id: 1 to 64 characters without blanks.";
+std::string CheckProgramId(const std::string &pid, const std::string &destination) {
+    if (pid.empty() || pid.size() > 64 || pid.find_first_of(" \t\r\n") != std::string::npos)
+        return "'" + pid + "' is not a program id: 1 to 64 characters without blanks.";
+    if (pid == kDefaultDestination && destination != kDefaultDestination)
+        return "The program id ERPL_REV belongs to the server ERPL_REV. Leave --program-id and "
+               "ERPL_REV_PROGRAM_ID away, or give " + destination + " one of its own.";
+    return {};
 }
 
 std::string ResolveDestination(const std::string &asked, const std::string &server,

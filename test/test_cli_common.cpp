@@ -363,9 +363,15 @@ TEST_CASE("destination: which names are allowed", "[cli][destination]") {
         INFO(bad);
         CHECK_FALSE(CheckDestination(bad).empty());
     }
-    CHECK(CheckProgramId("SOMETHING_ELSE").empty());
-    CHECK_FALSE(CheckProgramId("A B").empty());
-    CHECK_FALSE(CheckProgramId(std::string(65, 'A')).empty());
+    CHECK(CheckProgramId("SOMETHING_ELSE", "ERPL_REV").empty());
+    CHECK_FALSE(CheckProgramId("A B", "ERPL_REV").empty());
+    CHECK_FALSE(CheckProgramId(std::string(65, 'A'), "ERPL_REV").empty());
+    // The program ID ERPL_REV is that of the server ERPL_REV and of no other.
+    CHECK(CheckProgramId("ERPL_REV", "ERPL_REV").empty());
+    CHECK(CheckProgramId("ERPL_REV_QA", "ERPL_REV").empty());
+    CHECK_THAT(CheckProgramId("ERPL_REV", "ERPL_REV_QA"),
+               ContainsSubstring("belongs to the server ERPL_REV. Leave --program-id and "
+                                 "ERPL_REV_PROGRAM_ID away, or give ERPL_REV_QA one of its own."));
 }
 
 TEST_CASE("destination: asked, then what the server says, then ERPL_REV", "[cli][destination]") {
