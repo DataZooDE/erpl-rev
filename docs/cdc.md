@@ -118,7 +118,8 @@ idempotent — it best-effort drops any leftover objects first, so it is safe to
 objects `ZCD_<destination>__<source>` (`ZCD_ERPL_REV_QA__MARA_LOG`), so the same
 table can be captured by both. Every change of that table is then written twice.
 A database copied from another server still names that server's triggers: run
-`cdc provision` again. To tear a target down in ABAP, choose the server first:
+`cdc provision` again, with `--destination` of this server and the same `--mode`.
+To tear a target down in ABAP, choose the server first:
 
 ```abap
 DATA(lv_error) = zcl_erpl_rev_util=>use_destination( 'ERPL_REV_QA' ).

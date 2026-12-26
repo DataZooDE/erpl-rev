@@ -221,6 +221,17 @@ bool BelongsTo(const std::string &destination, const std::string &log_table) {
     // Another server's name can start like this one's, but not up to "__".
     return log_table.rfind(stem, 0) == 0;
 }
+
+std::string ForeignTriggers(const std::string &destination, const std::string &target,
+                            const std::string &log_table, const std::string &mode) {
+    if (BelongsTo(destination, log_table)) return {};
+    std::string m = mode.empty() ? "DELETE_ONLY" : mode;
+    for (char &c : m) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    if (m == "FULL_IUD") m = "IMAGE_IUD";   // the command line knows the new name only
+    return "The triggers of " + target + " belong to another server. Set them up again for "
+           "this server: erpl-rev cdc provision --target " + target + " --mode " + m +
+           " --destination " + destination;
+}
 }  // namespace cdc
 
 std::string AnyDbDialect::ProbeTablesSql(const std::string &) const {

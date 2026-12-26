@@ -128,6 +128,11 @@ namespace cdc {
 // False if the registered log table is another server's, as after copying a
 // database. Empty (nothing registered) belongs to everybody.
 bool BelongsTo(const std::string &destination, const std::string &log_table);
+// "" when it belongs, else what to tell the person. The command in it repeats
+// the server and the registered mode: without them provision would go to
+// ERPL_REV and set up DELETE_ONLY.
+std::string ForeignTriggers(const std::string &destination, const std::string &target,
+                            const std::string &log_table, const std::string &mode);
 }
 
 // platform: "HANA" (default) or anything else -> AnyDbDialect (which refuses).

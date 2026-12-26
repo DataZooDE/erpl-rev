@@ -198,3 +198,23 @@ TEST_CASE("cdc: every server has its own trigger names", "[cdc][destination]") {
         CHECK(sql.find("CURRENT_SCHEMA") != std::string::npos);
     }
 }
+
+TEST_CASE("cdc: the advice for a copied database names server and mode", "[cdc][destination]") {
+    using erpl_rev::cdc::ForeignTriggers;
+    const std::string cmd = "erpl-rev cdc provision --target cdc_wm --mode ";
+    auto ends = [](const std::string &s, const std::string &end) {
+        return s.size() >= end.size() && s.compare(s.size() - end.size(), end.size(), end) == 0;
+    };
+    const std::string qa = "ERPL_REV_QA", other = "ZCDC_SFLIGHT_LOG";
+    CHECK(ForeignTriggers(qa, "cdc_wm", "ZCD_ERPL_REV_QA__SFLIGHT_LOG", "KEYS_IUD").empty());
+    const auto text = ForeignTriggers(qa, "cdc_wm", other, "KEYS_IUD");
+    CHECK(text.find("another server") != std::string::npos);
+    CHECK(ends(text, cmd + "KEYS_IUD --destination ERPL_REV_QA"));
+    // Without --mode, provision would set up DELETE_ONLY.
+    CHECK(ends(ForeignTriggers(qa, "cdc_wm", other, ""), cmd + "DELETE_ONLY --destination ERPL_REV_QA"));
+    // The command line knows only the new spelling.
+    CHECK(ends(ForeignTriggers(qa, "cdc_wm", other, "FULL_IUD"),
+               cmd + "IMAGE_IUD --destination ERPL_REV_QA"));
+    CHECK(ends(ForeignTriggers("ERPL_REV", "cdc_wm", "ZCD_ERPL_REV_QA__SFLIGHT_LOG", "IMAGE_IUD"),
+               cmd + "IMAGE_IUD --destination ERPL_REV"));
+}

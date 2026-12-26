@@ -190,14 +190,16 @@ namespace {
 // "do not prompt me", never "yes".
 int ConsentGate(const Options &o, const std::string &what) {
     if (o.assume_yes) return 0;
+    // Also for ERPL_REV: the person may have meant another server.
+    const std::string at = " (server " + o.destination + ")";
     if (cli::IsTty() && !o.non_interactive) {
-        if (cli::Confirm(what + "?", false)) return 0;
+        if (cli::Confirm(what + at + "?", false)) return 0;
         std::printf("Aborted; nothing was changed.\n");
         return 1;
     }
-    std::printf("Refusing to %s without confirmation: there is no terminal to ask\n"
+    std::printf("Refusing to %s%s without confirmation: there is no terminal to ask\n"
                 "on. Re-run with --yes if that is what you meant, or with --dry-run\n"
-                "to see what would happen.\n", what.c_str());
+                "to see what would happen.\n", what.c_str(), at.c_str());
     return 2;
 }
 

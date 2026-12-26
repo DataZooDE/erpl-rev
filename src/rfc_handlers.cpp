@@ -154,9 +154,8 @@ std::string UpperOf(std::string s) {
 // unwritable again, while reporting that it had fixed something.
 // A database copied from another server still names that server's triggers.
 void CheckCdcOwner(const std::string &target, const CdcState &st) {
-    if (cdc::BelongsTo(g_destination, st.log_table)) return;
-    throw std::runtime_error("The triggers of " + target + " belong to another server. Set them "
-                             "up again for this server: erpl-rev cdc provision --target " + target);
+    const auto why = cdc::ForeignTriggers(g_destination, target, st.log_table, st.mode);
+    if (!why.empty()) throw std::runtime_error(why);
 }
 
 void DescribeIntoSpec(const std::string &target, CdcSpec &spec) {
