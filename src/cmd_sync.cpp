@@ -332,8 +332,7 @@ adt::Result RunDriver(const Options &o) {
     if (err.empty()) err = cls.Run(r.output);
     if (!err.empty()) {
         r.exit_code = 1;
-        r.output = err + " (for " + o.destination + " the ABAP objects must be of this version "
-                   "and the user needs S_DEVELOP)";
+        r.output = err;
     } else {
         r.exit_code = 0;
     }
@@ -356,20 +355,26 @@ int RunViaDriver(Options &o, const std::string &verb, const std::string &params)
         // Deliberately no SAP call: this is the path for a caller with no SAP
         // authorisation at all.
         std::printf("Queued as command %lld. The periodic %s job will run it.\n"
-                    "  erpl-rev sql \"SELECT status, result, error FROM _erpl_rev_cli_cmd "
+                    "  %s \"SELECT status, result, error FROM _erpl_rev_cli_cmd "
                     "WHERE cmd_id = %lld\"\n",
-                    id, cli::JobName(o.destination, "DELTA").c_str(), id);
+                    id, cli::JobName(o.destination, "DELTA").c_str(), SqlCommand(o).c_str(), id);
         return 3;   // queued; the outcome is not known yet
     }
 
     auto r = RunDriver(o);
     if (!r.ok()) {
+        // Never cut off: the advice must stand beside what SAP said.
+        std::string needs;
+        if (!o.destination.empty() && o.destination != cli::kDefaultDestination)
+            needs = "  " + o.destination +
+                    " needs the ABAP objects of this version and a user with S_DEVELOP.\n";
         std::printf("Queued as command %lld. Could not run the driver directly\n"
                     "  (%s),\n"
+                    "%s"
                     "  so the periodic %s job will pick it up. Watch it with:\n"
-                    "    erpl-rev sql \"SELECT * FROM _erpl_rev_cli_cmd WHERE cmd_id = %lld\"\n",
-                    id, r.output.substr(0, 200).c_str(),
-                    cli::JobName(o.destination, "DELTA").c_str(), id);
+                    "    %s \"SELECT * FROM _erpl_rev_cli_cmd WHERE cmd_id = %lld\"\n",
+                    id, r.output.substr(0, 300).c_str(), needs.c_str(),
+                    cli::JobName(o.destination, "DELTA").c_str(), SqlCommand(o).c_str(), id);
         return 3;   // queued, outcome not yet known
     }
 
@@ -384,8 +389,8 @@ int RunViaDriver(Options &o, const std::string &verb, const std::string &params)
     const std::string &status = st.status, &result = st.result, &error = st.error;
     if (status == "RUNNING") {
         std::printf("Command %lld is still being executed by another driver. Watch it with:\n"
-                    "    erpl-rev sql \"SELECT * FROM _erpl_rev_cli_cmd WHERE cmd_id = %lld\"\n",
-                    id, id);
+                    "    %s \"SELECT * FROM _erpl_rev_cli_cmd WHERE cmd_id = %lld\"\n",
+                    id, SqlCommand(o).c_str(), id);
         return 3;   // outcome not yet known
     }
     if (status != "DONE") {
@@ -1099,9 +1104,9 @@ int RunReplicate(Options o) {
         std::printf("Submitted as SAP background job %s.\n", job.c_str());
 
         if (HasFlag(o, "--detach")) {
-            std::printf("Watch it with: erpl-rev sql \"SELECT * FROM erpl_rev_run_stats "
+            std::printf("Watch it with: %s \"SELECT * FROM erpl_rev_run_stats "
                         "WHERE target = '%s' ORDER BY started_at DESC LIMIT 5\"\n",
-                        p.target.c_str());
+                        SqlCommand(o).c_str(), p.target.c_str());
             return 0;
         }
 
@@ -1145,9 +1150,9 @@ int RunReplicate(Options o) {
                     "\nerpl-rev: job %s has not reported completion after %llds.\n"
                     "  It may still be running -- SAP keeps working after this command\n"
                     "  gives up. Watch it with:\n"
-                    "    erpl-rev sql \"SELECT * FROM erpl_rev_run_stats ORDER BY "
+                    "    %s \"SELECT * FROM erpl_rev_run_stats ORDER BY "
                     "started_at DESC LIMIT 5\"\n",
-                    job.c_str(), wait);
+                    job.c_str(), wait, SqlCommand(o).c_str());
                 return 3;   // unknown, deliberately not 1
             }
         }

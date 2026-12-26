@@ -472,9 +472,11 @@ std::string TempClassrun::Deploy(const std::string &source) {
     auto w = adt::WriteSource(conn_, name_, file.string());
     std::filesystem::remove(file, ec);
     if (!adt::ActivationSucceeded(w)) {
-        return ActivationHint(source) +
-               std::string("the generated ABAP did not activate. Run the same command with "
-               "--print-abap to see it.\n") + w.output.substr(0, 800);
+        // What SAP said comes first: a caller may show the beginning only.
+        const std::string &said = r.ok() ? w.output : r.output;
+        return said.substr(0, 800) + "\n" + ActivationHint(source) +
+               "the generated ABAP did not activate. Run the same command with "
+               "--print-abap to see it.";
     }
     return {};
 }

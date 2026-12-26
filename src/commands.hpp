@@ -57,6 +57,10 @@ void PrintHelp();
 // o.destination and returns 0, or says why not and returns the exit code.
 int UseServer(Options &o);
 
+// The start of a `sql` command printed for the person to type next: it names the
+// server when that is not ERPL_REV.
+std::string SqlCommand(const Options &o);
+
 // Exit codes: 0 verified success, 1 verified failure, 2 misuse, 3 unknown.
 // Build the JSON a queued command carries. Exposed for tests: these values are
 // user input, and they travel through a SQL literal and then an ABAP JSON

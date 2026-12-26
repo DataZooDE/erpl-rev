@@ -614,3 +614,17 @@ TEST_CASE("destination: each server has its own default file", "[cli][destinatio
     CHECK(erpl_rev::dbc::Detect("", "", "", "ERPL_REV_QA").db_path ==
           "erpl-rev-ERPL_REV_QA.duckdb");
 }
+
+TEST_CASE("destination: a printed follow-up command names the server", "[cli][destination]") {
+    erpl_rev::cmd::Options o;
+    CHECK(erpl_rev::cmd::SqlCommand(o) == "erpl-rev sql");
+    o.destination = "ERPL_REV";
+    CHECK(erpl_rev::cmd::SqlCommand(o) == "erpl-rev sql");
+    o.destination = "ERPL_REV_QA";
+    CHECK(erpl_rev::cmd::SqlCommand(o) == "erpl-rev sql --destination ERPL_REV_QA");
+    // No command in the source writes `erpl-rev sql "SELECT` by itself.
+    std::ifstream in(std::string(ERPL_REV_SOURCE_DIR) + "/src/cmd_sync.cpp");
+    const std::string source{std::istreambuf_iterator<char>(in), {}};
+    REQUIRE_FALSE(source.empty());
+    CHECK(source.find("erpl-rev sql \\\"SELECT") == std::string::npos);
+}

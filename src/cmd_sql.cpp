@@ -139,6 +139,11 @@ int UseServer(Options &o) {
     return 2;
 }
 
+std::string SqlCommand(const Options &o) {
+    if (o.destination.empty() || o.destination == cli::kDefaultDestination) return "erpl-rev sql";
+    return "erpl-rev sql --destination " + o.destination;
+}
+
 int RunSql(Options o) {
     std::string statement;
     if (!o.file.empty()) {
