@@ -1079,11 +1079,10 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD replicate.
-    " Not in a parallel worker (iv_create off): its coordinator has asked.
-    IF iv_create = abap_true.
-      rs-error = check_server( ).
-      IF rs-error IS NOT INITIAL. RETURN. ENDIF.
-    ENDIF.
+    " Also in a parallel worker: it may start late or by hand. Before any cursor,
+    " because check_server waits and that commits.
+    rs-error = check_server( ).
+    IF rs-error IS NOT INITIAL. RETURN. ENDIF.
     DATA(ls_desc) = describe_table( iv_tab = iv_tab iv_target = iv_target
                                     iv_columns = iv_columns ).
     IF ls_desc-error IS NOT INITIAL.

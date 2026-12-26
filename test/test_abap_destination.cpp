@@ -241,3 +241,11 @@ TEST_CASE("abap: a destination is taken only after every check", "[destination][
     REQUIRE(take != std::string::npos);
     CHECK(last < take);
 }
+
+// A worker started by hand, or late, cannot rely on what its coordinator asked.
+TEST_CASE("abap: a parallel worker asks check_server too", "[destination][abap]") {
+    const std::string body = Method("ZCL_ERPL_REV_UTIL", "replicate");
+    const auto asks = body.find("check_server(");
+    REQUIRE(asks != std::string::npos);
+    CHECK_FALSE(Has(body.substr(0, asks), "IF "));
+}
