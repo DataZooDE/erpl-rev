@@ -271,7 +271,7 @@ it, `erpl-rev top` and [`docs/operations.md`](docs/operations.md).
 
 | | | |
 |---|---|---|
-| **PyPI** | `uvx erpl-rev` / `pip install erpl-rev` | wheels for Linux x86-64, macOS arm64, Windows x64 |
+| **PyPI** | `uvx erpl-rev` / `pip install erpl-rev` | wheels for Linux x86-64 (glibc 2.39 or newer), macOS arm64, Windows x64 |
 | **Bundle** | a single file per OS, from [Releases](https://github.com/DataZooDE/erpl-rev/releases) | verify with `SHA256SUMS.txt` |
 | **Docker** | `ghcr.io/datazoode/erpl-rev:latest` | see [`docs/docker.md`](docs/docker.md) |
 

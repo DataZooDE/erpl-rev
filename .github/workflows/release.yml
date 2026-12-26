@@ -35,7 +35,10 @@ jobs:
           # ABAP system. macOS and Windows are proven to compile, link, load and
           # answer RfcGetVersion (erpl-proto's `cross` CI job plus the smoke test
           # below) -- but NOT yet against a live SAP system. See erpl-rev#75.
-          - { os: ubuntu-latest, sub: linux, plat: linux, triplet: x64-linux,
+          # Linux: a fixed runner, because the binary needs at least the glibc of
+          # the system it was built on. ubuntu-latest moved on and v2026.12.26
+          # asked for glibc 2.43, which no Ubuntu 24.04 or Debian 13 has.
+          - { os: ubuntu-24.04, sub: linux, plat: linux, triplet: x64-linux,
               asset: erpl-rev-linux-amd64 }
           - { os: macos-15, sub: osx, plat: osx, triplet: arm64-osx,
               asset: erpl-rev-macos-arm64 }
@@ -120,6 +123,12 @@ jobs:
 
       - name: Smoke test (no external libs)
         run: env -u LD_LIBRARY_PATH -u DYLD_LIBRARY_PATH "./dist/${{ matrix.asset }}" --smoke
+
+      # Before anything is published: the runner itself proves nothing about older
+      # systems. Every publishing job needs this one.
+      - name: Starts on a clean Ubuntu 24.04, the oldest Linux we support
+        if: runner.os == 'Linux'
+        run: docker run --rm --network none -v "$PWD/dist:/b:ro" ubuntu:24.04 "/b/${{ matrix.asset }}" --smoke
 
       - name: Package (tar.gz preserves the exec bit)
         run: tar -czf "dist/${{ matrix.asset }}.tar.gz" -C dist "${{ matrix.asset }}"

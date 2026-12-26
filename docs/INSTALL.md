@@ -38,7 +38,8 @@ at §2.
 - ADT access to the system (host/port/user/client in `erpl-rev doctor`'s reach),
   a user with `S_DEVELOP` for `setup` (or a Basis owner for the transport path),
   and gateway details for the registration step (§2).
-- A host for the external server (Linux) with network access to the SAP **gateway**
+- A host for the external server (Linux with glibc 2.39 or newer: Ubuntu 24.04,
+  Debian 13, Red Hat 10, or newer) with network access to the SAP **gateway**
   (`sapgw<nr>`, default port 33<nr>).
   **A released bundle needs nothing else** — since `v2026.08.30` the RFC protocol is
   `erpl-proto`, linked statically, and DuckDB is linked statically too: one file, no
