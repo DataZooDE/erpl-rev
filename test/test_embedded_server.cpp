@@ -42,3 +42,12 @@ TEST_CASE("embedded: the database of another server is left as it was", "[embedd
     erpl_rev::DuckDbBridge db(file);
     CHECK_THAT(db.Query("SELECT count(*) AS n FROM orders").rows.at(0), ContainsSubstring(":1"));
 }
+
+TEST_CASE("embedded: the program ID ERPL_REV is not for another server", "[embedded]") {
+    const auto file = erpl_rev_test::TmpDbPath("embedded_pid");
+    erpl_rev::EmbeddedServer server;
+    std::string err;
+    CHECK_FALSE(server.Start(Config("ERPL_REV_QA", file), err));   // program_id ERPL_REV
+    CHECK_THAT(err, ContainsSubstring("ERPL_REV_PROGRAM_ID"));
+    CHECK_FALSE(std::filesystem::exists(file));
+}

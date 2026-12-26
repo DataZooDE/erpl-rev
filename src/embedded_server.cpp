@@ -75,7 +75,9 @@ bool EmbeddedServer::Start(const EmbeddedConfig &cfg, std::string &err_out) {
     }
 
     std::string destination = cfg.destination;
-    if (const std::string bad = cli::CheckDestination(destination); !bad.empty()) {
+    std::string bad = cli::CheckDestination(destination);
+    if (bad.empty()) bad = cli::CheckProgramId(cfg.program_id, destination);
+    if (!bad.empty()) {
         err_out = bad;
         std::lock_guard<std::mutex> st_lk(state_mu_);
         state_ = "error";
