@@ -33,15 +33,37 @@ TEST_CASE("tool probe reports a missing launcher as not-ran", "[adt]") {
     CHECK_THAT(p.diagnostic, ContainsSubstring("could not be started"));
 }
 
+TEST_CASE("RunCapture reports a nonexistent bare tool as spawn failure", "[adt]") {
+    const erpl_rev::adt::Result r =
+        erpl_rev::adt::RunCapture({"erpl-rev-nonexistent-binary-9f8e7d", "--version"});
+    CHECK(r.spawn_failed);
+    CHECK_FALSE(r.ok());
+}
+
 #ifndef _WIN32
 TEST_CASE("tool probe reports a failing version run with its exit", "[adt]") {
     // `sh -c "exit 3"` spawns and exits 3 with no output: the launcher ran,
     // the version did not. (/bin/sh is the portable choice: /bin/false is
     // absent on some runners, where the shell reports 127 and the probe
-    // reads that as "could not be started". Unix-only: there is no
-    // guaranteed failing executable on Windows.)
+    // reads that as "could not be started".)
     const erpl_rev::adt::ToolProbe p =
         erpl_rev::adt::ProbeTool({"/bin/sh", "-c", "exit 3"});
+    CHECK(p.ran);
+    CHECK(p.version.empty());
+    CHECK_THAT(p.diagnostic, ContainsSubstring("exit 3"));
+}
+#else
+TEST_CASE("RunCapture preserves spaced arguments via CreateProcessA", "[adt]") {
+    const erpl_rev::adt::Result r =
+        erpl_rev::adt::RunCapture({"cmd.exe", "/c", "echo", "hello world"});
+    CHECK(r.ok());
+    CHECK_FALSE(r.spawn_failed);
+    CHECK_THAT(r.output, ContainsSubstring("hello world"));
+}
+
+TEST_CASE("tool probe reports a failing version run with its exit on Windows", "[adt]") {
+    const erpl_rev::adt::ToolProbe p =
+        erpl_rev::adt::ProbeTool({"cmd.exe", "/c", "exit 3 & rem"});
     CHECK(p.ran);
     CHECK(p.version.empty());
     CHECK_THAT(p.diagnostic, ContainsSubstring("exit 3"));
