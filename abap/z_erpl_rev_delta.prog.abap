@@ -160,6 +160,10 @@ START-OF-SELECTION.
     WRITE: / icon_alarm AS ICON, zcl_erpl_rev_delta=>schedule( iv_minutes = p_min ).
     RETURN.
   ENDIF.
+  DATA(lv_wrong) = zcl_erpl_rev_util=>check_server( ).
+  IF lv_wrong IS NOT INITIAL.
+    MESSAGE lv_wrong TYPE 'E'.
+  ENDIF.
 
   DATA lt_run TYPE zcl_erpl_rev_delta=>tt_run.
 

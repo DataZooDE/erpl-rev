@@ -837,8 +837,12 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD run.
-    DATA(ls_state) = state( iv_target ).
     rs-target = iv_target.
+    " Before the lease: at a wrong server it and an ERROR status would be
+    " written into a foreign database.
+    rs-error = zcl_erpl_rev_util=>check_server( ).
+    IF rs-error IS NOT INITIAL. RETURN. ENDIF.
+    DATA(ls_state) = state( iv_target ).
     rs-method = ls_state-method.
     IF ls_state-target IS INITIAL.
       rs-error = |no delta registration for { iv_target }|.

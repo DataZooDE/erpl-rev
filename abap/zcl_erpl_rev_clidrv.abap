@@ -103,6 +103,12 @@ CLASS zcl_erpl_rev_clidrv IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD drain.
+    " No queued command of a foreign server is claimed.
+    DATA(lv_wrong) = zcl_erpl_rev_util=>check_server( ).
+    IF lv_wrong IS NOT INITIAL.
+      APPEND VALUE #( status = 'ERROR' error = lv_wrong ) TO rt.
+      RETURN.
+    ENDIF.
     " One command per iteration. zcl_erpl_rev_util=>query returns its rows as a
     " JSON array *string*, so claiming one at a time avoids parsing an array --
     " and it means a command that dumps cannot take the rest of the batch with

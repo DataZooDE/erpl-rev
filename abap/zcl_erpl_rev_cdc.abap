@@ -332,6 +332,8 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD run.
+    rs-error = zcl_erpl_rev_util=>check_server( ).
+    IF rs-error IS NOT INITIAL. RETURN. ENDIF.
     DATA ls TYPE ty_plan.
     plan( EXPORTING iv_target = iv_target iv_action = 'CYCLE'
           IMPORTING es_plan = ls ev_error = rs-error ).

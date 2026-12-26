@@ -1597,6 +1597,8 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD replicate_native.
+    rs-error = check_server( ).
+    IF rs-error IS NOT INITIAL. RETURN. ENDIF.
     DATA(lv_sql) = |SELECT * FROM { iv_from }|.
     IF iv_where IS NOT INITIAL. lv_sql = |{ lv_sql } WHERE { iv_where }|. ENDIF.
     GET TIME STAMP FIELD DATA(lv_t0).
@@ -1894,6 +1896,8 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
 
 
   METHOD replicate_portions.
+    rs-error = check_server( ).
+    IF rs-error IS NOT INITIAL. RETURN. ENDIF.
     IF it_portions IS INITIAL.
       rs-error = 'no portions to run'.
       RETURN.

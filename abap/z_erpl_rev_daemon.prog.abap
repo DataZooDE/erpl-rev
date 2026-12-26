@@ -82,6 +82,10 @@ START-OF-SELECTION.
   IF lv_nodest IS NOT INITIAL.
     MESSAGE lv_nodest TYPE 'E'.
   ENDIF.
+  DATA(lv_wrong) = zcl_erpl_rev_util=>check_server( ).
+  IF lv_wrong IS NOT INITIAL.
+    MESSAGE lv_wrong TYPE 'E'.
+  ENDIF.
 
   DATA lv_rows TYPE string.
   DATA lv_err  TYPE string.

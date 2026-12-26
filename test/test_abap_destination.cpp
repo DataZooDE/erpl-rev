@@ -114,20 +114,45 @@ TEST_CASE("abap: each server has its own APE subscription", "[destination][abap]
     CHECK(delta.find("METHOD ape_sub_name.") != std::string::npos);
 }
 
-TEST_CASE("abap: loads and trigger changes first ask whether one server answers",
+TEST_CASE("abap: every way to load or to run a cycle first asks whether one server answers",
           "[destination][abap]") {
-    auto method = [](const std::string &cls, const std::string &name) {
+    struct Way { const char *cls; const char *method; const char *before; };
+    const Way ways[] = {
+        {"ZCL_ERPL_REV_UTIL", "replicate", "describe_table("},
+        {"ZCL_ERPL_REV_UTIL", "replicate_parallel", "describe_table("},
+        {"ZCL_ERPL_REV_UTIL", "replicate_portions", "describe_table("},
+        {"ZCL_ERPL_REV_UTIL", "replicate_native", "execute_query("},
+        {"ZCL_ERPL_REV_CDC", "provision", "SELECT "},
+        {"ZCL_ERPL_REV_CDC", "repair_exec", "exec_native("},
+        {"ZCL_ERPL_REV_CDC", "teardown", "plan("},
+        {"ZCL_ERPL_REV_CDC", "run", "plan("},
+        {"ZCL_ERPL_REV_DELTA", "run", "state("},
+        {"ZCL_ERPL_REV_DELTA", "run", "try_lease("},
+        {"ZCL_ERPL_REV_CLIDRV", "drain", "claim("},
+    };
+    for (const auto &w : ways) {
+        const std::string cls = w.cls, name = w.method;
+        INFO(cls << "=>" << name << " before " << w.before);
         const std::string all = Source(cls);
         const auto at = all.find("METHOD " + name + ".");
         REQUIRE(at != std::string::npos);
-        return all.substr(at, all.find("ENDMETHOD.", at) - at);
-    };
-    CHECK(method("ZCL_ERPL_REV_UTIL", "replicate").find("check_server(") != std::string::npos);
-    CHECK(method("ZCL_ERPL_REV_UTIL", "replicate_parallel").find("check_server(") != std::string::npos);
-    for (const char *m : {"provision", "repair_exec", "teardown"}) {
-        INFO(m);
-        CHECK(method("ZCL_ERPL_REV_CDC", m).find("zcl_erpl_rev_util=>check_server(") != std::string::npos);
+        const std::string body = all.substr(at, all.find("ENDMETHOD.", at) - at);
+        const auto asks = body.find("check_server(");
+        CHECK(asks != std::string::npos);
+        CHECK(asks < body.find(w.before));
     }
+    // The reports with work of their own.
+    const std::string delta = Source("Z_ERPL_REV_DELTA");
+    const auto asks = delta.find("zcl_erpl_rev_util=>check_server( )");
+    REQUIRE(asks != std::string::npos);
+    CHECK(delta.rfind("=>schedule(") < asks);   // removing a job goes on working
+    CHECK(asks < delta.find("PERFORM drain_cli"));
+    const std::string daemon = Source("Z_ERPL_REV_DAEMON");
+    const auto from = daemon.find("\nSTART-OF-SELECTION.");
+    const auto d = daemon.find("zcl_erpl_rev_util=>check_server( )", from);
+    REQUIRE(d != std::string::npos);
+    CHECK(daemon.find("use_destination( p_rfcd )", from) < d);
+    CHECK(d < daemon.find("PERFORM ", from));
 }
 
 namespace {
