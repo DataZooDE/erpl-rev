@@ -12,6 +12,23 @@ bool Has(const std::vector<std::string> &v, const std::string &s) {
 bool IsOurs(const std::string &name) { return name.rfind("ZCDC_", 0) == 0; }
 }  // namespace
 
+std::vector<std::string> NameList(const std::string &json, const std::string &key) {
+    std::vector<std::string> out;
+    auto at = json.find("\"" + key + "\":");
+    if (at == std::string::npos) return out;
+    at += key.size() + 3;
+    if (json.compare(at, 1, "[") != 0) return out;
+    // Up to the closing bracket, not up to the first comma: these are lists.
+    const auto arr = json.substr(at, json.find(']', at) - at);
+    for (size_t b = arr.find('"'); b != std::string::npos; b = arr.find('"', b + 1)) {
+        const auto e = arr.find('"', b + 1);
+        if (e == std::string::npos) break;
+        out.push_back(arr.substr(b + 1, e - b - 1));
+        b = e;
+    }
+    return out;
+}
+
 StatusResult Derive(const Expected &want, const Probe &have, bool deactivated) {
     StatusResult out;
 

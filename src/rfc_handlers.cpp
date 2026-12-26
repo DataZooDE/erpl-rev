@@ -951,30 +951,16 @@ extern "C" RFC_RC SAP_API ZPlanImpl(RFC_CONNECTION_HANDLE,
             // DERIVED here, never a stored enum trusted on its own: a trigger
             // dropped out of band by a system copy, a transport or a DBA is
             // invisible to the registry and silently captures nothing.
-            auto names = [&](const char *key) {
-                std::vector<std::string> out;
-                const auto arr = JsonField(params, key);
-                size_t at = 0;
-                while (at < arr.size()) {
-                    const auto b = arr.find('"', at);
-                    if (b == std::string::npos) break;
-                    const auto e = arr.find('"', b + 1);
-                    if (e == std::string::npos) break;
-                    out.push_back(arr.substr(b + 1, e - b - 1));
-                    at = e + 1;
-                }
-                return out;
-            };
             cdc::Probe have;
-            have.tables = names("tables");
-            have.sequences = names("sequences");
-            have.enabled_triggers = names("enabled_triggers");
-            have.disabled_triggers = names("disabled_triggers");
+            have.tables = cdc::NameList(params, "tables");
+            have.sequences = cdc::NameList(params, "sequences");
+            have.enabled_triggers = cdc::NameList(params, "enabled_triggers");
+            have.disabled_triggers = cdc::NameList(params, "disabled_triggers");
 
             cdc::Expected want;
             want.log_table = JsonField(params, "log_table");
             want.seq_name = JsonField(params, "seq_name");
-            want.triggers = names("triggers");
+            want.triggers = cdc::NameList(params, "triggers");
 
             CdcState cs = g_bridge->CdcGet(target);
             const bool deactivated = cs.status == "DISABLED";
@@ -1010,25 +996,11 @@ extern "C" RFC_RC SAP_API ZPlanImpl(RFC_CONNECTION_HANDLE,
             auto dia_r = MakeDialect(cst.platform.empty() ? "HANA" : cst.platform);
             const auto full = dia_r->Plan(spec);
 
-            auto names2 = [&](const char *key) {
-                std::vector<std::string> out;
-                const auto arr = JsonField(params, key);
-                size_t at = 0;
-                while (at < arr.size()) {
-                    const auto b = arr.find('"', at);
-                    if (b == std::string::npos) break;
-                    const auto e = arr.find('"', b + 1);
-                    if (e == std::string::npos) break;
-                    out.push_back(arr.substr(b + 1, e - b - 1));
-                    at = e + 1;
-                }
-                return out;
-            };
             cdc::Probe have;
-            have.tables = names2("tables");
-            have.sequences = names2("sequences");
-            have.enabled_triggers = names2("enabled_triggers");
-            have.disabled_triggers = names2("disabled_triggers");
+            have.tables = cdc::NameList(params, "tables");
+            have.sequences = cdc::NameList(params, "sequences");
+            have.enabled_triggers = cdc::NameList(params, "enabled_triggers");
+            have.disabled_triggers = cdc::NameList(params, "disabled_triggers");
             cdc::Expected want;
             want.log_table = full.log_table;
             want.seq_name = full.seq_name;

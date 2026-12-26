@@ -158,3 +158,13 @@ TEST_CASE("cdc_status: AnyDB refuses to probe, as it refuses to plan", "[cdcstat
     CHECK_THROWS(d.ProbeTablesSql());
     CHECK_THROWS(d.Plan({}));
 }
+
+TEST_CASE("cdc: a list with several names is read completely", "[cdc][status]") {
+    const std::string p = R"({"tables":["ZCDC_A_LOG","ZCDC_B_LOG"],"sequences":[],)"
+                          R"("triggers":["ZCDC_A_D","ZCDC_A_I","ZCDC_A_U"],"log_table":"x"})";
+    CHECK(erpl_rev::cdc::NameList(p, "tables") ==
+          std::vector<std::string>{"ZCDC_A_LOG", "ZCDC_B_LOG"});
+    CHECK(erpl_rev::cdc::NameList(p, "triggers").size() == 3);
+    CHECK(erpl_rev::cdc::NameList(p, "sequences").empty());
+    CHECK(erpl_rev::cdc::NameList(p, "disabled_triggers").empty());
+}

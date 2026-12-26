@@ -7,6 +7,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <fstream>
+#include <sstream>
+
 #include "abap_codegen.hpp"
 #include "abap_skeletons.hpp"
 #include "adt.hpp"
@@ -266,4 +269,41 @@ TEST_CASE("TempClassrun hint names the missing user instead of leaving it blank"
     normal.user = "DEVELOPER";
     erpl_rev::abapgen::TempClassrun ok(normal, "C", "abc123", false);
     CHECK_THAT(ok.DeleteHint(), ContainsSubstring("--user DEVELOPER"));
+}
+
+namespace {
+
+// The programs for the one server everybody has today. The stored texts were
+// written by the code of v2026.12.26.1: one server, nothing may change.
+std::vector<std::pair<std::string, std::string>> GeneratedPrograms() {
+    ReplicateParams p;
+    p.table = "T006";
+    p.target = "t006";
+    SyncState s;
+    s.target = "t006";
+    s.method = "SNAPSHOT";
+    s.source_from = "T006";
+    s.keys = "MANDT,MSEHI";
+    return {{"replicate", RenderReplicate(p, "0123456789")},
+            {"register", RenderSyncRegister(s, "0123456789")},
+            {"run", RenderSyncRun("t006", "0123456789")},
+            {"schedule", RenderSchedule(5, false, "0123456789")},
+            {"jobcheck", RenderJobCheck("0123456789")}};
+}
+
+std::string Stored(const std::string &name) {
+    std::ifstream in(std::string(ERPL_REV_TEST_FIXTURE_DIR) + "/generated/" + name + ".abap",
+                     std::ios::binary);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+} // namespace
+
+TEST_CASE("one server: the generated ABAP is the text of before", "[abapgen][destination]") {
+    for (const auto &[name, text] : GeneratedPrograms()) {
+        INFO(name);
+        CHECK(text == Stored(name));
+    }
 }
