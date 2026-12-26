@@ -25,6 +25,7 @@ struct Endpoint {
     std::string db_path;   // LocalFile
     std::string uri;       // Quack, e.g. "quack:localhost:9494"
     std::string token;     // Quack
+    std::string destination;   // from the state file; empty when there is none
 
     // One sentence naming the choice and the reason, for stderr.
     std::string why;
@@ -36,7 +37,9 @@ struct Endpoint {
 // Selection order, with no silent fallback:
 //   1. --quack-url        -> quack
 //   2. --db <path>        -> that file, no probing (the explicit escape hatch)
-//   3. live server state  -> quack at its recorded URI and token
+//   3. live server state  -> quack at its recorded URI and token; without a
+//                            destination only that of ERPL_REV. `error` is set
+//                            when it does not run but other servers do.
 //   4. stale server state -> removed, continue
 //   5.                    -> ERPL_REV_DB_PATH, else ./erpl-rev.duckdb
 Endpoint Detect(const std::string &db_flag, const std::string &quack_url_flag,

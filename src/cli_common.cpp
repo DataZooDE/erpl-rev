@@ -540,11 +540,11 @@ bool FindServerState(const std::string &destination, ServerState &out, std::stri
         ServerState st;
         if (ReadServerState(st, n)) live.push_back(st);
     }
-    if (live.size() == 1) { out = live.front(); return true; }
-    if (live.size() > 1) {
+    if (!live.empty()) {
         std::string list;
         for (const auto &st : live) list += (list.empty() ? "" : ", ") + st.destination;
-        why = "Several erpl-rev servers run: " + list + ". Name one with --destination.";
+        why = "ERPL_REV does not run here. Running: " + list +
+              ". Name one with --destination or ERPL_REV_DESTINATION. Nothing was done.";
     }
     return false;
 }

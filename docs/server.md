@@ -103,10 +103,16 @@ file (`server-ERPL_REV_QA.json`) and the quack port (a free one, unless
 **Shared:** the ABAP objects, the function group `ZERPL_REV` and the gateway.
 Upgrading the ABAP upgrades every server's ABAP at once.
 
-Commands find the name by asking the server they talk to. With more than one
-running, `--destination` (or `ERPL_REV_DESTINATION`) says which; without it,
-`ERPL_REV` is meant if it runs. A command that asks for one server and reaches
-another stops and changes nothing.
+Commands find the name by asking the server they talk to. `--destination` (or
+`ERPL_REV_DESTINATION`) says which server is meant; without it, `ERPL_REV` is
+meant. If only other servers run, a command without a name stops and says which
+run. A command that asks for one server and reaches another stops and changes
+nothing. A command for a named server that does not run here and has no database
+file stops too, and creates no file.
+
+`--dry-run` and `--print-abap` take the name you give. Without one they ask the
+server or the database file, as the command itself would. They contact no SAP
+system and create no file.
 
 Never start two servers under one program ID: the gateway spreads the calls over
 both, and loads fail or land in the wrong database. Every load, cycle, queued

@@ -62,6 +62,7 @@ Endpoint Detect(const std::string &db_flag, const std::string &quack_url_flag,
         e.kind = Endpoint::Kind::Quack;
         e.uri = st.quack_listen;
         e.token = token_for(st.quack_token);
+        e.destination = st.destination;
         e.why = "using the running server at " + e.uri + " (pid " +
                 std::to_string(st.pid) + ")";
         return e;

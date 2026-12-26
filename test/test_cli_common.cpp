@@ -423,14 +423,13 @@ TEST_CASE("destination: one state file per server", "[cli][destination]") {
 
     ServerState out;
     std::string why;
-    // Without a name: the only one that runs.
-    REQUIRE(FindServerState("", out, why));
-    CHECK(out.destination == "ERPL_REV_QA");
-    // Several and no ERPL_REV: say which, choose none.
+    // Without a name only ERPL_REV is meant, also when another one runs alone.
+    CHECK_FALSE(FindServerState("", out, why));
+    CHECK(why == "ERPL_REV does not run here. Running: ERPL_REV_QA. Name one with "
+                 "--destination or ERPL_REV_DESTINATION. Nothing was done.");
     REQUIRE(WriteServerState(c));
     CHECK_FALSE(FindServerState("", out, why));
-    CHECK_THAT(why, ContainsSubstring("ERPL_REV_QA") && ContainsSubstring("ERPL_REV_T2") &&
-                        ContainsSubstring("--destination"));
+    CHECK_THAT(why, ContainsSubstring("Running: ERPL_REV_QA, ERPL_REV_T2."));
     // ERPL_REV runs: it is the one without a name.
     REQUIRE(WriteServerState(a));
     REQUIRE(FindServerState("", out, why));
@@ -473,4 +472,107 @@ TEST_CASE("destination: the server writes its name, opening the file does not", 
     }
     CHECK(ask() == "ERPL_REV_QA");   // a command that opens the file keeps it
     CHECK(ask() == "ERPL_REV_QA");
+}
+
+namespace {
+
+// UseServer as every command calls it, in an empty folder of its own.
+struct Command {
+    TempHome home;
+    EnvGuard env;
+    std::filesystem::path back = std::filesystem::current_path();
+    Command() {
+        env.Unset("ERPL_REV_DESTINATION");
+        env.Unset("ERPL_REV_DB_PATH");
+        std::filesystem::current_path(home.path());
+    }
+    ~Command() { std::filesystem::current_path(back); }
+    bool Empty() const {
+        for (const auto &e : std::filesystem::directory_iterator(home.path()))
+            if (e.path().extension() == ".duckdb") return false;
+        return true;
+    }
+    std::string File(const std::string &name, const std::string &server) {
+        const auto file = (home.path() / name).string();
+        erpl_rev::DuckDbBridge db(file);
+        erpl_rev::dbc::WriteServerView(db, server, server);
+        return file;
+    }
+    void Runs(const std::string &server) {
+        ServerState st;
+        st.destination = server;
+        st.quack_listen = "quack:localhost:1";   // nobody answers there
+        st.pid = static_cast<long>(ERPL_GETPID());
+        REQUIRE(WriteServerState(st));
+    }
+};
+
+} // namespace
+
+TEST_CASE("destination: without a name a command means ERPL_REV only", "[cli][destination]") {
+    Command c;
+    c.Runs("ERPL_REV_QA");
+    for (const bool preview : {false, true}) {
+        erpl_rev::cmd::Options o;
+        o.dry_run = preview;
+        CHECK(erpl_rev::cmd::UseServer(o) == 2);
+        CHECK(c.Empty());
+    }
+}
+
+TEST_CASE("destination: a named server without server and database makes no file",
+          "[cli][destination]") {
+    Command c;
+    for (const std::string db : {"", "t9.duckdb"}) {
+        erpl_rev::cmd::Options o;
+        o.destination = "ERPL_REV_T9";
+        o.db_path = db;
+        CHECK(erpl_rev::cmd::UseServer(o) == 2);
+        CHECK(c.Empty());
+    }
+}
+
+TEST_CASE("destination: a preview shows the server the command would use", "[cli][destination]") {
+    Command c;
+    erpl_rev::cmd::Options base;
+    SECTION("asks an existing file") {
+        base.db_path = c.File("t2.duckdb", "ERPL_REV_T2");
+        for (const bool abap : {false, true}) {
+            auto o = base;
+            (abap ? o.print_abap : o.dry_run) = true;
+            CHECK(erpl_rev::cmd::UseServer(o) == 0);
+            CHECK(o.destination == "ERPL_REV_T2");
+        }
+    }
+    SECTION("takes a name asked for without asking anybody") {
+        auto o = base;
+        o.dry_run = true;
+        o.destination = "erpl_rev_t9";
+        CHECK(erpl_rev::cmd::UseServer(o) == 0);
+        CHECK(o.destination == "ERPL_REV_T9");
+        CHECK(c.Empty());
+    }
+    SECTION("takes the name from the state file") {
+        c.Runs("ERPL_REV");
+        auto o = base;
+        o.print_abap = true;
+        CHECK(erpl_rev::cmd::UseServer(o) == 0);
+        CHECK(o.destination == "ERPL_REV");
+    }
+    SECTION("goes on with ERPL_REV when it cannot ask") {
+        const auto file = c.home.path() / "broken.duckdb";
+        std::ofstream(file) << std::string(8192, 'x');
+        auto o = base;
+        o.db_path = file.string();
+        o.dry_run = true;
+        CHECK(erpl_rev::cmd::UseServer(o) == 0);
+        CHECK(o.destination == "ERPL_REV");
+    }
+    SECTION("creates no file") {
+        auto o = base;
+        o.dry_run = true;
+        CHECK(erpl_rev::cmd::UseServer(o) == 0);
+        CHECK(o.destination == "ERPL_REV");
+        CHECK(c.Empty());
+    }
 }

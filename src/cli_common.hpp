@@ -186,8 +186,7 @@ bool WriteServerState(const ServerState &s);
 bool ReadServerState(ServerState &out, const std::string &destination = kDefaultDestination);
 
 // The running server a command means. With a name, that one. Without: ERPL_REV
-// if it runs, otherwise the only running one. `why` is set when several run and
-// none of them can be chosen.
+// and no other. `why` is set when it does not run but other servers do.
 bool FindServerState(const std::string &destination, ServerState &out, std::string &why);
 
 // Removes the file only if this process wrote it, or nobody alive did.
