@@ -144,6 +144,7 @@ struct Cli {
     bool gwserv_set = false;
     std::string program_id;
     bool program_id_set = false;
+    std::string destination;
     // Optional erpl-tunnel forward. Empty secret => no tunnel, and every line of
     // the startup path below behaves exactly as it did before it existed.
     std::string tunnel_secret;
@@ -188,7 +189,10 @@ void PrintHelp() {
         "                           secret scripts). Overrides --init-sql.\n"
         "  --gwhost <host>          SAP gateway host (default localhost).\n"
         "  --gwserv <service>       SAP gateway service/port (default 3300).\n"
-        "  --program-id <id>        Gateway PROGRAM_ID (default ERPL_REV).\n"
+        "  --program-id <id>        Gateway PROGRAM_ID (default: the destination).\n"
+        "  --destination <name>     The name ABAP calls this server by (default ERPL_REV).\n"
+        "                           A second server at the same SAP system needs its own,\n"
+        "                           e.g. ERPL_REV_QA, and its own --db file.\n"
         "\nOptional tunnel — only needed when this host has no route to the gateway:\n"
         "  --tunnel-secret <name>   Reach the gateway through an erpl-tunnel forward.\n"
         "                           <name> is a secret YOU define in --init-file with\n"
@@ -210,7 +214,8 @@ void PrintHelp() {
         "  --no-telemetry           Disable anonymous usage telemetry for this run.\n"
         "  -h, --help               Show this help and exit.\n\n"
         "Config is read from the environment; the flags above override it:\n"
-        "  ERPL_REV_PROGRAM_ID    gateway PROGRAM_ID          (default ERPL_REV)\n"
+        "  ERPL_REV_DESTINATION   name of this server          (default ERPL_REV)\n"
+        "  ERPL_REV_PROGRAM_ID    gateway PROGRAM_ID          (default: the destination)\n"
         "  ERPL_REV_GWHOST        SAP gateway host            (default localhost)\n"
         "  ERPL_REV_GWSERV        SAP gateway service         (default 3300)\n"
         "  ERPL_REV_REG_COUNT     parallel registrations      (default 5)\n"
@@ -327,6 +332,8 @@ Cli ParseArgs(int argc, char **argv) {
         } else if (c.verb == Verb::Serve && key == "--program-id") {
             c.program_id = take_value();
             c.program_id_set = true;
+        } else if (c.verb == Verb::Serve && key == "--destination") {
+            c.destination = take_value();
         } else if (c.verb == Verb::Serve && key == "--tunnel-secret") {
             c.tunnel_secret = take_value();
             c.tunnel_secret_set = true;
@@ -518,8 +525,21 @@ int main(int argc, char **argv) {
     std::signal(SIGINT, OnSigInt);
     std::signal(SIGTERM, OnSigInt);
 
-    const std::string program_id =
-        cli.program_id_set ? cli.program_id : Env("ERPL_REV_PROGRAM_ID", "ERPL_REV");
+    const std::string env_destination = Env("ERPL_REV_DESTINATION", "");
+    std::string destination = !cli.destination.empty() ? cli.destination
+                              : !env_destination.empty() ? env_destination
+                                                         : cli::kDefaultDestination;
+    const std::string program_id = cli::ResolveProgramId(
+        cli.program_id_set ? cli.program_id : "", cli.destination,
+        Env("ERPL_REV_PROGRAM_ID", ""), env_destination, "");
+    // Refused before the database is opened.
+    std::string bad = cli::CheckDestination(destination);
+    if (bad.empty()) bad = cli::CheckProgramId(program_id);
+    if (!bad.empty()) {
+        log::get().Error("server", bad);
+        return 2;
+    }
+    const bool second = destination != cli::kDefaultDestination;
     const std::string gwhost =
         cli.gwhost_set ? cli.gwhost : Env("ERPL_REV_GWHOST", "localhost");
     const std::string gwserv =
@@ -559,9 +579,13 @@ int main(int argc, char **argv) {
     const bool quack_enabled =
         !cli.no_quack && (cli.quack || EnvTruthy("ERPL_REV_QUACK") ||
                           !EnvTruthy("ERPL_REV_NO_QUACK"));
-    const std::string quack_listen =
-        cli.quack_listen_set ? cli.quack_listen
-                             : Env("ERPL_REV_QUACK_LISTEN", "quack:localhost");
+    std::string quack_listen =
+        cli.quack_listen_set ? cli.quack_listen : Env("ERPL_REV_QUACK_LISTEN", "");
+    if (quack_listen.empty()) {
+        // Port 9494 belongs to ERPL_REV; another server takes a free one.
+        const int port = second ? cli::FreeLoopbackPort() : 0;
+        quack_listen = port ? "quack:localhost:" + std::to_string(port) : "quack:localhost";
+    }
     const std::string quack_token =
         cli.quack_token_set ? cli.quack_token : Env("ERPL_REV_QUACK_TOKEN", "");
     // File-backed by default so replicated data survives restarts. Override with
@@ -613,6 +637,8 @@ int main(int argc, char **argv) {
 
     try {
         InstallHandlers(db_path, init_sql);
+        // program_id may be anything an operator gave; SqlLiteral quotes it.
+        SetServerIdentity(destination, program_id);
 
         // Bring the forward up BEFORE registering. Five registrations onto a
         // local port nothing forwards would come back as CM_ALLOCATE_FAILURE_RETRY
@@ -670,7 +696,8 @@ int main(int argc, char **argv) {
         // gwhost/gwserv, not the dial target: this line is what an operator reads
         // to confirm which SAP system they are attached to.
         log::get().Info("server", "listening (Ctrl-C to stop)",
-                        {{"program_id", program_id},
+                        {{"destination", destination},
+                         {"program_id", program_id},
                          {"gwhost", tunnel_plan.gwhost},
                          {"gwserv", tunnel_plan.gwserv},
                          {"via", tunnel_plan.enabled
@@ -725,10 +752,11 @@ int main(int argc, char **argv) {
                 st.quack_token = quack_token.empty() ? TokenFromDetails(details)
                                                      : quack_token;
                 st.version = ERPL_REV_VERSION;
+                st.destination = destination;
                 st.pid = static_cast<long>(GetCurrentPid());
                 if (!cli::WriteServerState(st))
                     log::get().Warn("quack", "could not write the server state file",
-                                    {{"path", cli::ServerStatePath().string()}});
+                                    {{"path", cli::ServerStatePath(destination).string()}});
             } catch (const std::exception &e) {
                 log::get().Error("quack", "failed to start (continuing without it)",
                                  {{"listen", quack_listen}, {"error", e.what()}});
@@ -739,7 +767,7 @@ int main(int argc, char **argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
         log::get().Info("server", "shutting down");
-        cli::RemoveServerState();
+        cli::RemoveServerState(destination);
         if (quack_running) {
             try { StopQuackServer(quack_listen); }
             catch (const std::exception &e) {
@@ -768,6 +796,9 @@ int main(int argc, char **argv) {
         // Startup failed before server_started was emitted, so there is no
         // session for this to belong to.
         log::get().Error("server", "fatal", {{"error", e.what()}});
+        if (second && std::string(e.what()).find("lock") != std::string::npos)
+            log::get().Error("server", "each server needs its own database file: give this "
+                                       "one --db (or ERPL_REV_DB_PATH)");
         // A fatal is the one moment an operator definitely wants the tracker.
         // Routine per-request errors are deliberately left unannotated: this
         // process runs for weeks, and a link on every error line becomes noise.

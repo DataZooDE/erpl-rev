@@ -1,6 +1,7 @@
 #include "db_client.hpp"
 
 #include "cli_common.hpp"
+#include "json_util.hpp"
 
 namespace erpl_rev::dbc {
 
@@ -27,7 +28,8 @@ std::string SqlIdentifier(const std::string &v) {
 }
 
 Endpoint Detect(const std::string &db_flag, const std::string &quack_url_flag,
-                const std::string &quack_token_flag) {
+                const std::string &quack_token_flag,
+                const std::string &destination) {
     Endpoint e;
 
     auto token_for = [&](const std::string &from_state) {
@@ -56,12 +58,17 @@ Endpoint Detect(const std::string &db_flag, const std::string &quack_url_flag,
     // so a crashed server does not leave the CLI dialling a listener that is
     // no longer there.
     cli::ServerState st;
-    if (cli::ReadServerState(st)) {
+    if (cli::FindServerState(destination, st, e.error)) {
         e.kind = Endpoint::Kind::Quack;
         e.uri = st.quack_listen;
         e.token = token_for(st.quack_token);
         e.why = "using the running server at " + e.uri + " (pid " +
                 std::to_string(st.pid) + ")";
+        return e;
+    }
+
+    if (!e.error.empty()) {
+        e.why = e.error;
         return e;
     }
 
@@ -72,6 +79,22 @@ Endpoint Detect(const std::string &db_flag, const std::string &quack_url_flag,
     return e;
 }
 
+void WriteServerView(DuckDbBridge &db, const std::string &destination,
+                     const std::string &program_id) {
+    db.Execute("CREATE OR REPLACE VIEW erpl_rev_server AS SELECT " + SqlLiteral(destination) +
+               " AS destination, " + SqlLiteral(program_id) + " AS program_id");
+}
+
+std::string ServerDestination(Db &db) {
+    try {
+        const auto parsed = json::ParseRows(
+            "[" + db.Query("SELECT destination FROM erpl_rev_server").rows.at(0) + "]");
+        return parsed.at(0).at(0).value;
+    } catch (const std::exception &) {
+        return cli::kDefaultDestination;
+    }
+}
+
 Db::~Db() = default;
 Db::Db(Db &&) noexcept = default;
 Db &Db::operator=(Db &&) noexcept = default;
@@ -79,6 +102,7 @@ Db &Db::operator=(Db &&) noexcept = default;
 Db Db::Open(const Endpoint &e) {
     Db d;
     d.ep_ = e;
+    if (!e.error.empty()) throw ConnectError(e.error);
 
     if (e.kind == Endpoint::Kind::LocalFile) {
         try {

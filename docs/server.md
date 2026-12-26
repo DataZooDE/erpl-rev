@@ -32,6 +32,7 @@ It generates a random auth token at boot and writes the connection details to:
 
 ```
 $XDG_RUNTIME_DIR/erpl-rev/server.json      # else $XDG_STATE_HOME, else ~/.local/state
+                                           # server-<destination>.json for another one
 ```
 
 `erpl-rev sql` and `sync ls|show` find it there themselves. You only need the token
@@ -62,7 +63,8 @@ the server stopped so it can open the file directly.
 |---|---|---|---|
 | `--gwhost` | `ERPL_REV_GWHOST` | `localhost` | gateway host |
 | `--gwserv` | `ERPL_REV_GWSERV` | `3300` | gateway service, i.e. `sapgw<NN>` |
-| `--program-id` | `ERPL_REV_PROGRAM_ID` | `ERPL_REV` | must match the `reginfo` line |
+| `--destination` | `ERPL_REV_DESTINATION` | `ERPL_REV` | the name ABAP calls this server by |
+| `--program-id` | `ERPL_REV_PROGRAM_ID` | the destination | must match the `reginfo` line |
 
 Registration is **outbound**: the server dials the gateway. Nothing needs to reach
 *it*, and it supplies no SAP credentials — the gateway's `reginfo` decides whether the
@@ -77,12 +79,37 @@ INFO [server] registration state from="starting" to="running"
 `broken` means the gateway refused it, almost always a `reginfo` that does not name
 this host and program ID.
 
-One server per destination: the `ERPL_REV` RFC destination in `RFCDES` names a
-single program ID, so two servers (different `--program-id`) cannot share it --
-the second registration has nowhere to receive calls. Run one server per SAP
-system, or point each system at its own destination. Re-running `setup
---program-id <id>` re-renders and redeploys the setup class so the destination
-follows the id.
+## A second server at the same SAP system
+
+Each server has one name, its **destination**: `ERPL_REV`, or a name that starts
+with `ERPL_REV` (at most 25 of A-Z, 0-9 and `_`, no `__`, not ending in `_`). Three
+steps add a second one:
+
+```bash
+erpl-rev setup --destination ERPL_REV_QA                 # one new line in SM59
+# add the reginfo line from the handout, then:
+erpl-rev --destination ERPL_REV_QA --db erpl-rev-qa.duckdb
+erpl-rev doctor --destination ERPL_REV_QA
+```
+
+The program ID is the destination, unless a program ID is given at the same or a
+higher level (command line, then environment, then config file).
+
+**Separate:** the database file, the targets and their state, the schedule and
+daemon jobs, the triggers and their log tables, the APE subscriptions, the state
+file (`server-ERPL_REV_QA.json`) and the quack port (a free one, unless
+`--quack-listen` says otherwise).
+
+**Shared:** the ABAP objects, the function group `ZERPL_REV` and the gateway.
+Upgrading the ABAP upgrades every server's ABAP at once.
+
+Commands find the name by asking the server they talk to. With more than one
+running, `--destination` (or `ERPL_REV_DESTINATION`) says which; without it,
+`ERPL_REV` is meant if it runs. A command that asks for one server and reaches
+another stops and changes nothing.
+
+Never start two servers under one program ID: the gateway spreads the calls over
+both, and loads fail or land in the wrong database.
 
 If this host has no route to the gateway at all, there is a tunnel —
 [`tunnel.md`](tunnel.md), which opens by telling you that you probably do not need it.

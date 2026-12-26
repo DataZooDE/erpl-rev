@@ -1,4 +1,6 @@
 #include "rfc_handlers.hpp"
+#include "cli_common.hpp"
+#include "db_client.hpp"
 #include "ape_cycle.hpp"
 #include "ape_graph.hpp"
 #include "cycle.hpp"
@@ -68,6 +70,10 @@ private:
 // so normal data operations need NO global lock and run in parallel. g_mtx guards
 // only the quack network server start/stop (extension load is not thread-safe).
 std::unique_ptr<DuckDbBridge> g_bridge;
+// Told with each ping: the name of this server and a number new with each
+// start, so that ABAP notices two servers under one program ID.
+std::string g_destination = cli::kDefaultDestination;
+std::string g_server_id = cli::NewServerId();
 std::mutex g_mtx;
 
 // Default cap on rows returned by Z_DUCKDB_QUERY. A SQL console can issue a
@@ -188,6 +194,11 @@ std::string ColumnsToJson(const std::vector<QueryColumn> &cols) {
 extern "C" RFC_RC SAP_API ZPlanImpl(RFC_CONNECTION_HANDLE, RFC_FUNCTION_HANDLE,
                                     RFC_ERROR_INFO *);
 
+void SetServerIdentity(const std::string &destination, const std::string &program_id) {
+    g_destination = destination;
+    dbc::WriteServerView(*g_bridge, destination, program_id);
+}
+
 void InstallHandlers(const std::string &db_path, const std::string &init_sql) {
     g_bridge = std::make_unique<DuckDbBridge>(db_path, init_sql);   // empty path => in-memory
 
@@ -266,7 +277,7 @@ extern "C" RFC_RC SAP_API ZPingImpl(RFC_CONNECTION_HANDLE,
     try {
         std::string req = GetChars(funcHandle, "REQUTEXT", 255);
         SetChars(funcHandle, "ECHOTEXT", req);
-        SetChars(funcHandle, "RESPTEXT", "PONG from erpl-rev: " + req);
+        SetChars(funcHandle, "RESPTEXT", cli::PingAnswer(req, g_server_id, g_destination));
         log::get().Info("rfc", "STFC_CONNECTION", {{"req", req}});
         return RFC_OK;
     } catch (const std::exception &e) {

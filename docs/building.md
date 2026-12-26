@@ -116,7 +116,8 @@ CLI flags override env (**flag > env > default**); `--help` prints the full surf
 
 | Concern | Flag | Env var | Default |
 |---|---|---|---|
-| Gateway PROGRAM_ID | `--program-id` | `ERPL_REV_PROGRAM_ID` | `ERPL_REV` |
+| Name of this server ([a second one](server.md#a-second-server-at-the-same-sap-system)) | `--destination` | `ERPL_REV_DESTINATION` | `ERPL_REV` |
+| Gateway PROGRAM_ID | `--program-id` | `ERPL_REV_PROGRAM_ID` | the destination |
 | Gateway host / service | `--gwhost` / `--gwserv` | `ERPL_REV_GWHOST` / `ERPL_REV_GWSERV` | `localhost` / `3300` |
 | Parallel registrations | — | `ERPL_REV_REG_COUNT` | `5` |
 | Reach the gateway through a tunnel | `--tunnel-secret <name>` | `ERPL_REV_TUNNEL_SECRET` | — (off; see [docs/tunnel.md](tunnel.md)) |

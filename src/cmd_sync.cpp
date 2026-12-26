@@ -212,7 +212,7 @@ int ConsentGate(const Options &o, const std::string &what) {
 long long QueueCommand(Options &o, const std::string &verb, const std::string &params_json,
                        std::string &why) {
     try {
-        const auto ep = dbc::Detect(o.db_path, o.quack_url, o.quack_token);
+        const auto ep = dbc::Detect(o.db_path, o.quack_url, o.quack_token, o.destination);
         auto db = dbc::Db::Open(ep);
         const QueryResult r = db.Query(
             "INSERT INTO _erpl_rev_cli_cmd (cmd_id, verb, params) VALUES "
@@ -231,7 +231,7 @@ long long QueueCommand(Options &o, const std::string &verb, const std::string &p
 bool CommandResult(Options &o, long long id, std::string &status,
                    std::string &result, std::string &error) {
     try {
-        const auto ep = dbc::Detect(o.db_path, o.quack_url, o.quack_token);
+        const auto ep = dbc::Detect(o.db_path, o.quack_url, o.quack_token, o.destination);
         auto db = dbc::Db::Open(ep);
         const QueryResult r = db.Query(
             "SELECT status, coalesce(result,'') AS result, coalesce(error,'') AS error "
@@ -396,7 +396,7 @@ bool AwaitCommand(const std::function<bool(CommandState &)> &read, CommandState 
 // ---------------------------------------------------------------------------
 
 static int SyncList(Options &o) {
-    const auto ep = dbc::Detect(o.db_path, o.quack_url, o.quack_token);
+    const auto ep = dbc::Detect(o.db_path, o.quack_url, o.quack_token, o.destination);
     if (!o.quiet) std::fprintf(stderr, "erpl-rev: %s\n", ep.why.c_str());
     auto db = dbc::Db::Open(ep);
     // `due` mirrors zcl_erpl_rev_delta=>due: micro:<s> -> s seconds, hourly ->
@@ -420,7 +420,7 @@ static int SyncList(Options &o) {
 }
 
 static int SyncShow(Options &o, const std::string &target) {
-    const auto ep = dbc::Detect(o.db_path, o.quack_url, o.quack_token);
+    const auto ep = dbc::Detect(o.db_path, o.quack_url, o.quack_token, o.destination);
     if (!o.quiet) std::fprintf(stderr, "erpl-rev: %s\n", ep.why.c_str());
     auto db = dbc::Db::Open(ep);
     const QueryResult s = db.Query(
@@ -709,6 +709,7 @@ int RunSync(Options o) {
     // Before anything that prompts or contacts SAP: a typo'd flag should cost
     // the user an error message, not a password prompt and a wrong job.
     if (const int rc = RefuseUnknownFlags(o, "sync " + sub)) return rc;
+    if (const int rc = UseServer(o)) return rc;
 
     const auto cfg = cli::ReadConfig();
     // --queue-only never contacts SAP, so it must not prompt for a password to
@@ -836,6 +837,7 @@ int SyncDrop(Options &o, const std::string &target) {
 int RunDaemon(Options o) {
     const std::string sub = o.args.empty() ? "" : o.args[0];
     if (const int rc = RefuseUnknownFlags(o, "daemon " + sub)) return rc;
+    if (const int rc = UseServer(o)) return rc;
     const auto cfg = cli::ReadConfig();
     cli::ResolveConn(o, cfg, !o.queue_only && !o.non_interactive && cli::IsTty());
 
@@ -855,6 +857,7 @@ int RunSub(Options o) {
     const std::string sub = o.args.empty() ? "" : o.args[0];
     const std::string name = o.args.size() > 1 ? o.args[1] : "";
     if (const int rc = RefuseUnknownFlags(o, "sub " + sub)) return rc;
+    if (const int rc = UseServer(o)) return rc;
     const auto cfg = cli::ReadConfig();
     cli::ResolveConn(o, cfg, !o.queue_only && !o.non_interactive && cli::IsTty());
 
@@ -881,6 +884,7 @@ int RunSub(Options o) {
 int RunMass(Options o) {
     const std::string sub = o.args.empty() ? "" : o.args[0];
     if (const int rc = RefuseUnknownFlags(o, "mass " + sub)) return rc;
+    if (const int rc = UseServer(o)) return rc;
     const auto cfg = cli::ReadConfig();
     cli::ResolveConn(o, cfg, !o.queue_only && !o.non_interactive && cli::IsTty());
 
@@ -909,6 +913,7 @@ int RunMass(Options o) {
 int RunCdc(Options o) {
     const std::string sub = o.args.empty() ? "" : o.args[0];
     if (const int rc = RefuseUnknownFlags(o, "cdc " + sub)) return rc;
+    if (const int rc = UseServer(o)) return rc;
     const auto cfg = cli::ReadConfig();
     cli::ResolveConn(o, cfg, !o.queue_only && !o.non_interactive && cli::IsTty());
 
@@ -966,6 +971,7 @@ int RunCdc(Options o) {
 
 int RunRetain(Options o) {
     if (const int rc = RefuseUnknownFlags(o, "retain")) return rc;
+    if (const int rc = UseServer(o)) return rc;
     const auto cfg = cli::ReadConfig();
     cli::ResolveConn(o, cfg, !o.queue_only && !o.non_interactive && cli::IsTty());
 
@@ -990,6 +996,7 @@ int RunReplicate(Options o) {
     // Before anything that prompts or contacts SAP: a typo'd flag should cost
     // the user an error message, not a password prompt and a wrong load.
     if (const int rc = RefuseUnknownFlags(o, "replicate")) return rc;
+    if (const int rc = UseServer(o)) return rc;
 
     const auto cfg = cli::ReadConfig();
     cli::ResolveConn(o, cfg, !o.queue_only && !o.non_interactive && cli::IsTty());
@@ -1076,7 +1083,7 @@ int RunReplicate(Options o) {
         // for hours, and a dropped connection must not look like a failed load.
         const std::string wait_s = Field(o, "--wait");
         const long long wait = wait_s.empty() ? 3600 : std::atoll(wait_s.c_str());
-        const auto ep = dbc::Detect(o.db_path, o.quack_url, o.quack_token);
+        const auto ep = dbc::Detect(o.db_path, o.quack_url, o.quack_token, o.destination);
         auto db = dbc::Db::Open(ep);
         const auto t0 = std::chrono::steady_clock::now();
         while (true) {

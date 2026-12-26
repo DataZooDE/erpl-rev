@@ -1,4 +1,5 @@
 #include "embedded_server.hpp"
+#include "cli_common.hpp"
 
 #include "logging.hpp"
 #include "rfc_handlers.hpp"
@@ -72,6 +73,15 @@ bool EmbeddedServer::Start(const EmbeddedConfig &cfg, std::string &err_out) {
         return false;
     }
 
+    std::string destination = cfg.destination;
+    if (const std::string bad = cli::CheckDestination(destination); !bad.empty()) {
+        err_out = bad;
+        std::lock_guard<std::mutex> st_lk(state_mu_);
+        state_ = "error";
+        last_error_ = err_out;
+        return false;
+    }
+
     const int reg_count = std::clamp(cfg.reg_count, 1, 16);
     {
         std::lock_guard<std::mutex> st_lk(state_mu_);
@@ -101,6 +111,7 @@ bool EmbeddedServer::Start(const EmbeddedConfig &cfg, std::string &err_out) {
 
         InstallHandlers(cfg.db_path, cfg.init_sql);
         handlers_installed = true;
+        SetServerIdentity(destination, cfg.program_id);
 
         auto uprog = std2uc(cfg.program_id);
         auto ugwh = std2uc(cfg.gwhost);

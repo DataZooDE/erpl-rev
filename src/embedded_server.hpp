@@ -18,6 +18,8 @@ struct EmbeddedConfig {
     int reg_count = 2;
     std::string db_path;   // e.g. <data_dir>/erpl-rev.duckdb (empty => :memory:)
     std::string init_sql;  // optional boot SQL
+    // The name ABAP calls this server by; see docs/server.md.
+    std::string destination = "ERPL_REV";
 };
 
 struct EmbeddedStatus {

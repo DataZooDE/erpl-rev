@@ -5,13 +5,16 @@
 #include <unistd.h>
 #endif
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
 #include <iostream>
+#include <random>
 #include <sstream>
+#include <vector>
 
 #ifdef _WIN32
 // winsock2 must precede windows.h, or windows.h pulls in the winsock 1.1
@@ -326,16 +329,83 @@ adt::Conn ToAdtConn(const ConnOptions &o) {
 }
 
 // ---------------------------------------------------------------------------
+// The destination
+// ---------------------------------------------------------------------------
+
+std::string CheckDestination(std::string &name) {
+    for (char &c : name) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    // The fixed start: all erpl-rev destinations are found by reading, stand
+    // together in SM59, SM37 and SMGW, and `setup` can never overwrite a
+    // foreign one. 25: the longest job name adds 7 and SAP allows 32.
+    bool ok = name.rfind(kDefaultDestination, 0) == 0 && name.size() <= 25 &&
+              name.back() != '_' && name.find("__") == std::string::npos;
+    for (char c : name)
+        ok = ok && (std::isalnum(static_cast<unsigned char>(c)) || c == '_');
+    if (ok) return {};
+    return "'" + name + "' is not a destination of erpl-rev: ERPL_REV, or a name that starts "
+           "with ERPL_REV, at most 25 of A-Z, 0-9 and _, without __ and not ending in _.";
+}
+
+std::string CheckProgramId(const std::string &pid) {
+    if (!pid.empty() && pid.size() <= 64 && pid.find_first_of(" \t\r\n") == std::string::npos)
+        return {};
+    return "'" + pid + "' is not a program id: 1 to 64 characters without blanks.";
+}
+
+std::string ResolveDestination(const std::string &asked, const std::string &server,
+                               const std::string &where, std::string &why) {
+    why.clear();
+    if (!asked.empty() && !server.empty() && asked != server)
+        why = "The " + where + " is " + server + ". You asked for " + asked + ". Nothing was done.";
+    if (!asked.empty()) return asked;
+    return server.empty() ? kDefaultDestination : server;
+}
+
+std::string ResolveProgramId(const std::string &flag_pid, const std::string &flag_dest,
+                             const std::string &env_pid, const std::string &env_dest,
+                             const std::string &cfg_pid) {
+    if (!flag_pid.empty()) return flag_pid;
+    if (!flag_dest.empty()) return flag_dest;
+    if (!env_pid.empty()) return env_pid;
+    if (!env_dest.empty()) return env_dest;
+    return cfg_pid.empty() ? kDefaultDestination : cfg_pid;
+}
+
+std::string JobName(const std::string &destination, const std::string &what) {
+    return (destination.empty() ? std::string(kDefaultDestination) : destination) + "_" + what;
+}
+
+std::string NewServerId() {
+    static std::mt19937 gen{std::random_device{}()};
+    char buf[9];
+    std::snprintf(buf, sizeof(buf), "%08x", static_cast<unsigned>(gen()));
+    return buf;
+}
+
+std::string PingAnswer(const std::string &request, const std::string &id,
+                       const std::string &destination) {
+    const std::string start = "PONG from erpl-rev: ";
+    const std::string tail = " [id=" + id + " destination=" + destination + "]";
+    size_t n = std::min(request.size(), 255 - start.size() - tail.size());
+    // Never cut a character in half.
+    while (n > 0 && n < request.size() && (request[n] & 0xC0) == 0x80) --n;
+    return start + request.substr(0, n) + tail;
+}
+
+// ---------------------------------------------------------------------------
 // Server state file
 // ---------------------------------------------------------------------------
 
-std::filesystem::path ServerStatePath() {
+std::filesystem::path ServerStatePath(const std::string &destination) {
+    const std::string file = destination.empty() || destination == kDefaultDestination
+                                 ? std::string("server.json")
+                                 : "server-" + destination + ".json";
 #ifdef _WIN32
     std::string base = Env("LOCALAPPDATA");
     if (base.empty()) base = Env("APPDATA");
     if (base.empty()) base = Env("USERPROFILE");
     if (base.empty()) return {};
-    return std::filesystem::path(base) / "erpl-rev" / "server.json";
+    return std::filesystem::path(base) / "erpl-rev" / file;
 #else
     // XDG_RUNTIME_DIR first: it is tmpfs, per-user, 0700, and cleared on
     // logout -- exactly the lifetime a token wants. The state directory is the
@@ -349,7 +419,7 @@ std::filesystem::path ServerStatePath() {
             base = home + "/.local/state";
         }
     }
-    return std::filesystem::path(base) / "erpl-rev" / "server.json";
+    return std::filesystem::path(base) / "erpl-rev" / file;
 #endif
 }
 
@@ -379,9 +449,10 @@ bool WriteServerState(const ServerState &s) {
     field("quack_listen", s.quack_listen);
     field("quack_token", s.quack_token);
     field("version", s.version);
+    field("destination", s.destination);
     field("started_at", s.started_at);
     body += "  \"pid\": " + std::to_string(s.pid) + "\n}\n";
-    return WriteSecretFile(ServerStatePath(), body);
+    return WriteSecretFile(ServerStatePath(s.destination), body);
 }
 
 namespace {
@@ -410,8 +481,8 @@ std::string StateField(const std::string &body, const std::string &key) {
 
 } // namespace
 
-bool ReadServerState(ServerState &out) {
-    const auto p = ServerStatePath();
+bool ReadServerState(ServerState &out, const std::string &destination) {
+    const auto p = ServerStatePath(destination);
     if (p.empty()) return false;
 
     std::string body;
@@ -432,6 +503,9 @@ bool ReadServerState(ServerState &out) {
     out.version      = StateField(body, "version");
     out.started_at   = StateField(body, "started_at");
     out.pid          = std::atol(StateField(body, "pid").c_str());
+    // An older server writes no name: it is ERPL_REV.
+    out.destination  = StateField(body, "destination");
+    if (out.destination.empty()) out.destination = kDefaultDestination;
 
     if (out.quack_listen.empty()) return false;
 
@@ -446,11 +520,46 @@ bool ReadServerState(ServerState &out) {
     return true;
 }
 
-void RemoveServerState() {
-    const auto p = ServerStatePath();
-    if (p.empty()) return;
+bool FindServerState(const std::string &destination, ServerState &out, std::string &why) {
+    why.clear();
+    if (!destination.empty()) return ReadServerState(out, destination);
+    if (ReadServerState(out)) return true;
+
+    std::vector<std::string> names;
     std::error_code ec;
-    std::filesystem::remove(p, ec);
+    for (const auto &e : std::filesystem::directory_iterator(ServerStatePath().parent_path(), ec)) {
+        const std::string f = e.path().filename().string();
+        if (f.rfind("server-", 0) == 0 && e.path().extension() == ".json")
+            names.push_back(f.substr(7, f.size() - 12));
+    }
+    std::sort(names.begin(), names.end());
+
+    std::vector<ServerState> live;
+    for (const auto &n : names) {
+        ServerState st;
+        if (ReadServerState(st, n)) live.push_back(st);
+    }
+    if (live.size() == 1) { out = live.front(); return true; }
+    if (live.size() > 1) {
+        std::string list;
+        for (const auto &st : live) list += (list.empty() ? "" : ", ") + st.destination;
+        why = "Several erpl-rev servers run: " + list + ". Name one with --destination.";
+    }
+    return false;
+}
+
+void RemoveServerState(const std::string &destination) {
+    ServerState st;
+    // ReadServerState already removes the file of a dead process.
+    if (!ReadServerState(st, destination)) return;
+#ifdef _WIN32
+    const long self = static_cast<long>(GetCurrentProcessId());
+#else
+    const long self = static_cast<long>(::getpid());
+#endif
+    if (st.pid != self) return;
+    std::error_code ec;
+    std::filesystem::remove(ServerStatePath(destination), ec);
 }
 
 } // namespace erpl_rev::cli
