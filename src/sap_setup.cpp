@@ -499,8 +499,9 @@ Plan MakePlan(const Diagnosis &d, const Options &o) {
     // system, but a system deployed before the probe existed looks "present"
     // while the one class setup needs to prove success is not there.
     const bool second = Second(o.destination);
-    // The probe of this version lists the destinations; an older one does not.
-    const bool older = d.objects_present && d.probe_present && !d.lists_servers;
+    // The probe of this version lists the destinations; an older or a missing
+    // one does not.
+    const bool older = d.objects_present && !d.lists_servers;
     // ABAP is shared: MKFM deletes and creates the modules, which would disturb
     // a running server, so with another one it runs only if some are missing.
     const bool modules_missing = d.functions < static_cast<int>(FunctionModuleNames().size());
@@ -511,7 +512,7 @@ Plan MakePlan(const Diagnosis &d, const Options &o) {
         if (!d.objects_present) {
             p.deploy_objects = p.create_function_group = p.run_mkfm = true;
             p.create_destination = true;
-        } else if (!d.probe_present || older) {
+        } else if (older) {
             if (p.blocked.empty())
                 p.blocked = "The ABAP objects in SAP are older than this version, or they do not "
                             "run. All servers share them: run plain `erpl-rev setup` once, then "
@@ -536,7 +537,7 @@ Plan MakePlan(const Diagnosis &d, const Options &o) {
         // Older ABAP, or a probe that failed: what is missing is not known yet.
         // Only the objects now; the new ABAP is asked for the rest.
         p.deploy_objects = p.ask_again = true;
-    } else if (!d.objects_present || !d.probe_present) {
+    } else if (!d.objects_present) {
         p.deploy_objects = true;
         p.create_function_group = true;
         p.run_mkfm = true;

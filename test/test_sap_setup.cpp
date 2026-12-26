@@ -89,11 +89,16 @@ TEST_CASE("a missing probe class forces a deployment even when other objects exi
     // before ZCL_ERPL_REV_DIAG existed look complete, so setup would plan to
     // prove a round trip using a class it had never deployed.
     Diagnosis d = HealthyDiagnosis();
-    d.probe_present = false;
+    d.probe_present = d.lists_servers = false;   // a missing probe lists nothing
     d.destination_ok = false;
     const Plan p = MakePlan(d, DefaultOptions());
 
     CHECK(p.deploy_objects);
+    // And nothing else yet: what is missing is not known without the new probe.
+    CHECK(p.ask_again);
+    CHECK_FALSE(p.create_function_group);
+    CHECK_FALSE(p.run_mkfm);
+    CHECK_FALSE(p.run_setup_class);
 }
 
 TEST_CASE("package selection follows STMS, and --package overrides it", "[setup]") {
