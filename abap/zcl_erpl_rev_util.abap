@@ -7,9 +7,6 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
     "! own destination; a job or a submitted report is a new session, so whoever
     "! starts one passes this on (parameter p_rfcd of the reports).
     CLASS-DATA gv_dest TYPE rfcdest VALUE 'ERPL_REV' READ-ONLY.
-    CLASS-DATA gv_checked   TYPE rfcdest.      " the server check_server accepted
-    CLASS-DATA gt_ping      TYPE string_table. " answers of the running probe
-    CLASS-DATA gv_ping_open TYPE i.
 
     "! Choose the server. Empty means ERPL_REV. Returns '' or why it cannot be.
     CLASS-METHODS use_destination
@@ -444,6 +441,9 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
       RETURNING VALUE(rv)  TYPE string.
 
   PRIVATE SECTION.
+    CLASS-DATA gv_checked   TYPE rfcdest.      " the server check_server accepted
+    CLASS-DATA gt_ping      TYPE string_table. " answers of the running probe
+    CLASS-DATA gv_ping_open TYPE i.
     TYPES: BEGIN OF ty_portion_state,
              portion_no TYPE i,
              predicate  TYPE string,

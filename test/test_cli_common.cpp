@@ -446,15 +446,17 @@ TEST_CASE("destination: one state file per server", "[cli][destination]") {
     CHECK(std::filesystem::exists(ServerStatePath("ERPL_REV_T2")));
 }
 
+#ifndef _WIN32
 TEST_CASE("destination: stopping a server leaves a file another process wrote", "[cli][destination]") {
     TempHome home;
     ServerState a;
     a.quack_listen = "quack:localhost:9494";
-    a.pid = static_cast<long>(ERPL_GETPID()) + 1;
+    a.pid = static_cast<long>(::getppid());   // alive, and not this process
     REQUIRE(WriteServerState(a));
     RemoveServerState("ERPL_REV");
     CHECK(std::filesystem::exists(ServerStatePath()));
 }
+#endif
 
 TEST_CASE("destination: the server writes its name, opening the file does not", "[cli][destination]") {
     TempHome home;
