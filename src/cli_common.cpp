@@ -365,10 +365,15 @@ std::string ResolveDestination(const std::string &asked, const std::string &serv
 std::string ResolveProgramId(const std::string &flag_pid, const std::string &flag_dest,
                              const std::string &env_pid, const std::string &env_dest,
                              const std::string &cfg_pid) {
+    // A destination is in capital letters, and the gateway tells them apart.
+    auto capitals = [](std::string s) {
+        for (char &c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        return s;
+    };
     if (!flag_pid.empty()) return flag_pid;
-    if (!flag_dest.empty()) return flag_dest;
+    if (!flag_dest.empty()) return capitals(flag_dest);
     if (!env_pid.empty()) return env_pid;
-    if (!env_dest.empty()) return env_dest;
+    if (!env_dest.empty()) return capitals(env_dest);
     return cfg_pid.empty() ? kDefaultDestination : cfg_pid;
 }
 

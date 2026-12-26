@@ -391,6 +391,11 @@ TEST_CASE("destination: the program id follows the name", "[cli][destination]") 
     CHECK(ResolveProgramId("", "", "", "ERPL_REV_QA", "SAVED") == "ERPL_REV_QA");
     CHECK(ResolveProgramId("", "", "OLD", "ERPL_REV_QA", "") == "OLD");
     CHECK(ResolveProgramId("MINE", "ERPL_REV_QA", "", "", "") == "MINE");
+    // The gateway tells small from capital letters; a destination is in capitals.
+    CHECK(ResolveProgramId("", "erpl_rev_qa", "", "", "") == "ERPL_REV_QA");
+    CHECK(ResolveProgramId("", "", "", "erpl_rev_qa", "") == "ERPL_REV_QA");
+    CHECK(ResolveProgramId("MyRev", "erpl_rev_qa", "", "", "") == "MyRev");
+    CHECK(ResolveProgramId("", "", "MyRev", "erpl_rev_qa", "") == "MyRev");
     CHECK(JobName("", "DELTA") == "ERPL_REV_DELTA");
     CHECK(JobName("ERPL_REV_QA", "DAEMON") == "ERPL_REV_QA_DAEMON");
 }
