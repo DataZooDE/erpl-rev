@@ -75,6 +75,12 @@ private:
     std::unique_ptr<DuckDbBridge> db_;
 };
 
+// The server a database file belongs to, "" for none. Reads only: no
+// migration, no init SQL, the file stays as it is. Throws when it cannot.
+std::string DatabaseOwner(const std::string &path);
+// Throws when `owner` is another server than `destination`.
+void RefuseForeignDatabase(const std::string &owner, const std::string &destination);
+
 // The view erpl_rev_server, in which a server tells its name. Written when a
 // server starts, never by opening the database.
 void WriteServerView(DuckDbBridge &db, const std::string &destination,

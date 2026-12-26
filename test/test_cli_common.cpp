@@ -605,6 +605,24 @@ TEST_CASE("destination: a server never takes the database of another one", "[cli
     CHECK_THAT(names(), ContainsSubstring("ERPL_REV_QA"));
 }
 
+TEST_CASE("destination: the owner is read without writing, also from the log", "[cli][destination]") {
+    TempHome home;
+    const auto file = (home.path() / "d.duckdb").string();
+    const auto copy = (home.path() / "copy.duckdb").string();
+    CHECK(erpl_rev::dbc::DatabaseOwner(file).empty());
+    CHECK_FALSE(std::filesystem::exists(file));
+    {
+        erpl_rev::DuckDbBridge db(file);
+        erpl_rev::dbc::WriteServerView(db, "ERPL_REV_QA", "ERPL_REV_QA");
+        // As a server leaves it when it is killed.
+        std::filesystem::copy_file(file, copy);
+        std::filesystem::copy_file(file + ".wal", copy + ".wal");
+    }
+    const auto size = std::filesystem::file_size(copy + ".wal");
+    CHECK(erpl_rev::dbc::DatabaseOwner(copy) == "ERPL_REV_QA");
+    CHECK(std::filesystem::file_size(copy + ".wal") == size);
+}
+
 TEST_CASE("destination: each server has its own default file", "[cli][destination]") {
     CHECK(DefaultDbPath("ERPL_REV") == "erpl-rev.duckdb");
     CHECK(DefaultDbPath("ERPL_REV_QA") == "erpl-rev-ERPL_REV_QA.duckdb");

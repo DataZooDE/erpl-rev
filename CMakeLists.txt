@@ -461,6 +461,13 @@ if(TRUE)  # tests always build; DuckDB is in-tree
     test/test_sap_setup.cpp
     test/test_cmd_abap.cpp
     test/test_cli_program.cpp
+    test/test_embedded_server.cpp
+    # The embedded server and what it needs from the server's own sources.
+    src/embedded_server.cpp
+    src/rfc_handlers.cpp
+    src/rfc_metadata.cpp
+    src/sap_uc.cpp
+    src/logging.cpp
     test/test_tunnel.cpp
     test/bench_ingest.cpp
     test/bench_cycle.cpp
@@ -480,9 +487,11 @@ if(TRUE)  # tests always build; DuckDB is in-tree
     ERPL_REV_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures"
     ERPL_REV_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
     ERPL_REV_PROGRAM="$<TARGET_FILE:erpl_rev_server>")
+  target_include_directories(erpl_rev_tests PRIVATE "${RFC_INCLUDE}")
   add_dependencies(erpl_rev_tests erpl_rev_server)
   target_link_libraries(erpl_rev_tests PRIVATE
-    erpl_rev_core ${DUCKDB_LIB} Threads::Threads Catch2::Catch2WithMain
+    erpl_rev_core ${SAP_LIBS} ${DUCKDB_LIB} Threads::Threads ${CMAKE_DL_LIBS}
+    Catch2::Catch2WithMain
     posthog_telemetry datazoo_banner OpenSSL::Crypto ZLIB::ZLIB)
 
   # ctest, so CI (and a bisect) can run one case or one tag instead of the whole

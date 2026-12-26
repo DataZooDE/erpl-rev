@@ -21,6 +21,7 @@
 
 #include "cli_common.hpp"
 #include "commands.hpp"
+#include "db_client.hpp"
 #include "json_util.hpp"
 #include "sap_setup.hpp"
 #include "sap_uc.hpp"
@@ -648,6 +649,8 @@ int main(int argc, char **argv) {
     bool quack_running = false;
 
     try {
+        // Before anything writes: migrations, init SQL and handlers come after.
+        dbc::RefuseForeignDatabase(dbc::DatabaseOwner(db_path), destination);
         InstallHandlers(db_path, init_sql);
         // program_id may be anything an operator gave; SqlLiteral quotes it.
         SetServerIdentity(destination, program_id);

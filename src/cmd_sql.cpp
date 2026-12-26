@@ -120,8 +120,13 @@ int UseServer(Options &o) {
             server = ep.destination;
         } else if (there) {
             try {
-                auto db = dbc::Db::Open(ep);
-                server = dbc::ServerDestination(db);
+                // A preview does not open the file for writing.
+                if (preview && !quack) {
+                    server = dbc::DatabaseOwner(ep.db_path);
+                } else {
+                    auto db = dbc::Db::Open(ep);
+                    server = dbc::ServerDestination(db);
+                }
             } catch (const std::exception &) {
                 if (!preview) throw;
                 std::fprintf(stderr, "erpl-rev: could not ask which server this is, shown for "
@@ -170,7 +175,7 @@ int RunSql(Options o) {
     const auto ep = dbc::Detect(o.db_path, o.quack_url, o.quack_token, o.destination);
     if (!o.quiet) std::fprintf(stderr, "erpl-rev: %s\n", ep.why.c_str());
 
-    if (o.dry_run) {
+    if (o.dry_run || o.print_abap) {
         std::printf("%s\n", statement.c_str());
         return 0;
     }

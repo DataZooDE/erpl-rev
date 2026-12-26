@@ -1,6 +1,9 @@
 #include "db_client.hpp"
 
+#include <filesystem>
+
 #include "cli_common.hpp"
+#include "duckdb.hpp"
 #include "json_util.hpp"
 
 namespace erpl_rev::dbc {
@@ -88,6 +91,28 @@ std::string NameIn(const QueryResult &r) {
 
 } // namespace
 
+std::string DatabaseOwner(const std::string &path) {
+    std::error_code ec;
+    if (path.empty() || !std::filesystem::exists(path, ec)) return "";
+    duckdb::DBConfig config;
+    config.options.access_mode = duckdb::AccessMode::READ_ONLY;
+    duckdb::DuckDB db(path, &config);
+    duckdb::Connection con(db);
+    auto r = con.Query("SELECT destination FROM erpl_rev_server");
+    // No view: a new database, or one of an older server.
+    if (r->HasError() || r->RowCount() == 0) return "";
+    return r->Collection().GetRows().GetValue(0, 0).ToString();
+}
+
+void RefuseForeignDatabase(const std::string &owner, const std::string &destination) {
+    if (owner.empty() || owner == destination) return;
+    throw std::runtime_error(
+        "This database belongs to the server " + owner + ". Give " + destination +
+        " its own file with --db (or ERPL_REV_DB_PATH). If it is a copy that you made on "
+        "purpose, take the old name out first: erpl-rev sql --db <file> --destination " +
+        owner + " \"DROP VIEW erpl_rev_server\"");
+}
+
 void WriteServerView(DuckDbBridge &db, const std::string &destination,
                      const std::string &program_id) {
     std::string other;
@@ -96,12 +121,7 @@ void WriteServerView(DuckDbBridge &db, const std::string &destination,
     } catch (const std::exception &) {
         // No view: a new database, or one of an older server.
     }
-    if (!other.empty() && other != destination)
-        throw std::runtime_error(
-            "This database belongs to the server " + other + ". Give " + destination +
-            " its own file with --db (or ERPL_REV_DB_PATH). If it is a copy that you made on "
-            "purpose, take the old name out first: erpl-rev sql --db <file> --destination " +
-            other + " \"DROP VIEW erpl_rev_server\"");
+    RefuseForeignDatabase(other, destination);
     db.Execute("CREATE OR REPLACE VIEW erpl_rev_server AS SELECT " + SqlLiteral(destination) +
                " AS destination, " + SqlLiteral(program_id) + " AS program_id");
 }

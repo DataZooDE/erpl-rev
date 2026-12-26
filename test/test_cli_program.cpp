@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "db_client.hpp"
+#include "duckdb.hpp"
 #include "temp_path.hpp"
 
 using Catch::Matchers::ContainsSubstring;
@@ -61,6 +62,16 @@ struct Home {
     }
 };
 
+// A file that no erpl-rev has made: one table, nothing else.
+std::string Plain(const Home &h, const std::string &name) {
+    const auto file = (h.dir / name).string();
+    duckdb::DuckDB db(file);
+    duckdb::Connection con(db);
+    REQUIRE_FALSE(con.Query("CREATE TABLE orders AS SELECT 1 AS id")->HasError());
+    REQUIRE_FALSE(con.Query("CHECKPOINT")->HasError());
+    return file;
+}
+
 std::string Count(const std::string &file, const std::string &table) {
     erpl_rev::DuckDbBridge db(file);
     return db.Query("SELECT count(*) AS n FROM " + table).rows.at(0);
@@ -107,5 +118,39 @@ TEST_CASE("program: a preview never queues a command", "[program]") {
         CHECK(r.code == 0);
     }
     CHECK_THAT(Count(file, "_erpl_rev_cli_cmd"), ContainsSubstring(":0"));
+}
+TEST_CASE("program: a preview does not change the database file", "[program]") {
+    Home h;
+    for (const auto &file : {Plain(h, "plain.duckdb"), h.File("qa.duckdb", "ERPL_REV_QA")}) {
+        const std::string before = Bytes(file);
+        for (const std::string preview : {"--dry-run", "--print-abap"}) {
+            const Run r = h.Program({"sql", preview, "--db", file, "SELECT 1"},
+                                    "ERPL_REV_DUCKDB_INIT='CREATE TABLE seen AS SELECT 1'");
+            INFO(preview << " " << file << ": " << r.out);
+            CHECK(r.code == 0);
+            CHECK((Bytes(file) == before));   // no dump of the file
+        }
+    }
+    // The owner is still read: the preview names it.
+    const Run r = h.Program({"cdc", "status", "--target", "t", "--dry-run", "--db",
+                             (h.dir / "qa.duckdb").string()});
+    CHECK_THAT(r.out, ContainsSubstring("server ERPL_REV_QA"));
+}
+
+TEST_CASE("program: a server leaves the database of another one as it was", "[program]") {
+    Home h;
+    const auto file = Plain(h, "prod.duckdb");
+    {
+        erpl_rev::DuckDbBridge db(file);
+        erpl_rev::dbc::WriteServerView(db, "ERPL_REV", "ERPL_REV");
+    }
+    const std::string before = Bytes(file);
+    const Run r = h.Program({"--destination", "ERPL_REV_QA", "--db", file, "--no-quack",
+                             "--init-sql", "DELETE FROM orders"});
+    INFO(r.out);
+    CHECK(r.code == 1);
+    CHECK_THAT(r.out, ContainsSubstring("belongs to the server ERPL_REV"));
+    CHECK((Bytes(file) == before));   // no dump of the file
+    CHECK_THAT(Count(file, "orders"), ContainsSubstring(":1"));
 }
 #endif

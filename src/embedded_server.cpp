@@ -1,5 +1,6 @@
 #include "embedded_server.hpp"
 #include "cli_common.hpp"
+#include "db_client.hpp"
 
 #include "logging.hpp"
 #include "rfc_handlers.hpp"
@@ -109,6 +110,8 @@ bool EmbeddedServer::Start(const EmbeddedConfig &cfg, std::string &err_out) {
             rfc_version_ = ver_str;
         }
 
+        // Before anything writes: migrations, init SQL and handlers come after.
+        dbc::RefuseForeignDatabase(dbc::DatabaseOwner(cfg.db_path), destination);
         InstallHandlers(cfg.db_path, cfg.init_sql);
         handlers_installed = true;
         SetServerIdentity(destination, cfg.program_id);
