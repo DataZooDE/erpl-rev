@@ -13,13 +13,15 @@
 *&---------------------------------------------------------------------*
 REPORT z_erpl_rev_repl_worker.
 
+" LOWER CASE: without it SAP turns the value into capital letters. A key range up to
+" 'ttj' then ends at 'TTJ', and the rows behind it are missing without an error.
 PARAMETERS:
   p_tab   TYPE string,            " source table
-  p_tgt   TYPE string,            " target (already created as a heap by coordinator)
-  p_where TYPE string,            " this partition's OpenSQL WHERE (range predicate)
+  p_tgt   TYPE string LOWER CASE, " target (already created as a heap by coordinator)
+  p_where TYPE string LOWER CASE, " this partition's OpenSQL WHERE (range predicate)
   p_cols  TYPE string,            " projected columns (blank = all)
-  p_init  TYPE string,            " DuckDB init SQL
-  p_parm  TYPE string,            " CDS source parameters (FROM name( ... ))
+  p_init  TYPE string LOWER CASE, " DuckDB init SQL
+  p_parm  TYPE string LOWER CASE, " CDS source parameters (FROM name( ... ))
   p_batch TYPE i DEFAULT 50000.   " package size
 
 " Progress sink -> job log. tick fires per ingested package; note carries any

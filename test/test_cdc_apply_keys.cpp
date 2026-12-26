@@ -587,3 +587,87 @@ TEST_CASE("cdc_keys: a failed cycle reaches the operator surface, not only the r
     INFO("last_error was: " << err);
     CHECK(err.find("dep") != std::string::npos);
 }
+
+// --- Column names that are SQL words or carry a slash ------------------------
+
+namespace {
+const std::vector<std::string> kAwkwardKeys = {"ORDER", "/BIC/ZF"};
+
+// Images are typed, the shadow log is text, as above.
+void SetupAwkward(DuckDbBridge &db, const std::string &mode) {
+    db.Execute("CREATE TABLE a(\"order\" INTEGER, \"/bic/zf\" DATE, \"primary\" VARCHAR, "
+               "PRIMARY KEY(\"order\",\"/bic/zf\"))");
+    db.Execute("INSERT INTO a VALUES (1,DATE '2024-01-01','a'),(2,DATE '2024-01-01','b'),"
+               "(3,DATE '2024-01-01','c')");
+    db.CdcRegister("a", "A", "ORDER,/BIC/ZF", "HANA", mode, "ZCDC_A_LOG");
+    db.CdcSetStatus("a", "SEEDED");
+    db.Execute("INSERT INTO _erpl_rev_delta_state (target, method, source_from, keys, "
+               "log_enabled) VALUES ('a','CDC','A','ORDER,/BIC/ZF',true)");
+}
+
+std::string Joined(DuckDbBridge &db, const std::string &sql) {
+    std::string out;
+    for (const auto &r : db.Query(sql).rows) out += r + "\n";
+    return out;
+}
+}  // namespace
+
+TEST_CASE("cdc: KEYS_IUD with key and data columns named like SQL words",
+          "[bridge][cdc][keys][quoted]") {
+    DuckDbBridge db;
+    SetupAwkward(db, "KEYS_IUD");
+    db.Execute("CREATE TABLE klog(\"order\" VARCHAR, \"/bic/zf\" VARCHAR, \"_op\" VARCHAR, "
+               "\"_seq\" BIGINT, \"_ts\" VARCHAR)");
+    // 1 updated, 2 deleted, 3 updated but gone at the re-read, 4 new.
+    db.Execute("INSERT INTO klog VALUES ('1','20240101','U',1,'20240115090000'),"
+               "('2','20240101','D',2,'20240115090000'),"
+               "('3','20240101','U',3,'20240115090000'),"
+               "('4','20240101','I',4,'20240115090000')");
+    db.Execute("CREATE TABLE kimg(\"order\" INTEGER, \"/bic/zf\" DATE, \"primary\" VARCHAR)");
+    db.Execute("INSERT INTO kimg VALUES (1,DATE '2024-01-01','a2'),(4,DATE '2024-01-01','d')");
+
+    const auto r = db.CdcApply("a", "klog", kAwkwardKeys, "kimg");
+
+    REQUIRE(r.applied);
+    CHECK(r.ins == 1);
+    CHECK(r.upd == 1);
+    CHECK(r.del == 2);
+    CHECK(Joined(db, "SELECT \"order\", \"primary\" FROM a ORDER BY 1") ==
+          R"({"order":1,"primary":"a2"})" "\n" R"({"order":4,"primary":"d"})" "\n");
+    CHECK(Joined(db, "SELECT _op, \"order\", \"primary\" FROM " + cycle::ChangeLogName("a") +
+                     " ORDER BY \"order\"") ==
+          R"({"_op":"U","order":1,"primary":"a2"})" "\n"
+          R"({"_op":"D","order":2,"primary":null})" "\n"
+          R"({"_op":"D","order":3,"primary":null})" "\n"
+          R"({"_op":"I","order":4,"primary":"d"})" "\n");
+}
+
+TEST_CASE("cdc: IMAGE_IUD and DELETE_ONLY with keys named like SQL words",
+          "[bridge][cdc][quoted]") {
+    {
+        DuckDbBridge db;
+        SetupAwkward(db, "IMAGE_IUD");
+        db.Execute("CREATE TABLE ilog(\"order\" VARCHAR, \"/bic/zf\" VARCHAR, \"primary\" VARCHAR, "
+                   "\"_op\" VARCHAR, \"_seq\" BIGINT, \"_ts\" VARCHAR)");
+        db.Execute("INSERT INTO ilog VALUES ('1','20240101','a2','U',1,'20240115090000'),"
+                   "('2','20240101','','D',2,'20240115090000')");
+        const auto r = db.CdcApply("a", "ilog", kAwkwardKeys);
+        CHECK(r.upd == 1);
+        CHECK(r.del == 1);
+        CHECK(Joined(db, "SELECT \"order\", \"primary\" FROM a ORDER BY 1") ==
+              R"({"order":1,"primary":"a2"})" "\n" R"({"order":3,"primary":"c"})" "\n");
+    }
+    {
+        DuckDbBridge db;
+        SetupAwkward(db, "DELETE_ONLY");
+        db.Execute("CREATE TABLE dlog(\"order\" VARCHAR, \"/bic/zf\" VARCHAR, \"_op\" VARCHAR, "
+                   "\"_seq\" BIGINT, \"_ts\" VARCHAR)");
+        db.Execute("INSERT INTO dlog VALUES ('2','20240101','D',1,'20240115090000')");
+        const auto r = db.CdcApply("a", "dlog", kAwkwardKeys);
+        CHECK(r.del == 1);
+        CHECK(Joined(db, "SELECT \"order\" FROM a ORDER BY 1") ==
+              R"({"order":1})" "\n" R"({"order":3})" "\n");
+        CHECK(Joined(db, "SELECT _op FROM " + cycle::ChangeLogName("a")) ==
+              R"({"_op":"D"})" "\n");
+    }
+}

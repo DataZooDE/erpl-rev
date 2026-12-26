@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "cycle.hpp"
+#include "sql_name.hpp"
 
 namespace erpl_rev {
 
@@ -122,7 +123,7 @@ AdvanceResult Advance(duckdb::Connection &con, const std::string &name) {
         if (tc->HasError()) throw std::runtime_error("publish: target describe failed");
         for (duckdb::idx_t c = 0; c < tc->ColumnCount(); ++c) {
             if (!cols.empty()) cols += ",";
-            cols += tc->ColumnName(c).GetIdentifierName();
+            cols += sqlname::QuoteIdent(tc->ColumnName(c).GetIdentifierName());
         }
     }
     const std::string projected = "(SELECT " + cols + " FROM " + src + ")";

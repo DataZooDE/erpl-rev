@@ -48,3 +48,10 @@ TEST_CASE("sqlname: QuoteIdent escapes an embedded double quote", "[sqlname]") {
     // identifier carrying a quote would have ended the quoted string early.
     CHECK(QuoteIdent("A\"B") == "\"A\"\"B\"");
 }
+
+TEST_CASE("sqlname: QuoteList quotes every name, with an optional prefix", "[sqlname][quoted]") {
+    CHECK(QuoteList({}) == "");
+    CHECK(QuoteList({"primary"}) == R"("primary")");
+    CHECK(QuoteList({"mandt", "/bic/zf"}) == R"("mandt","/bic/zf")");
+    CHECK(QuoteList({"order", "a\"b"}, "s.") == R"(s."order",s."a""b")");
+}

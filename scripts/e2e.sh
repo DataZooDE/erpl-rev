@@ -414,7 +414,11 @@ suite ape ZCL_ERPL_REV_APETEST abap/zcl_erpl_rev_apetest.abap APE 14 "" \
   "APE gates + FULL: fail-fast refusals, release gate, knob round-trip, scan"
 
 
-suite partition ZCL_ERPL_REV_PARTEST abap/zcl_erpl_rev_partest.abap PARTITION 9 "" \
+suite repl ZCL_ERPL_REV_REPLTEST abap/zcl_erpl_rev_repltest.abap REPL 10 "" \
+  "typed full load, and T006 with its column PRIMARY"
+
+
+suite partition ZCL_ERPL_REV_PARTEST abap/zcl_erpl_rev_partest.abap PARTITION 10 "" \
   "disjoint workers into one heap, PK built once"
 
 

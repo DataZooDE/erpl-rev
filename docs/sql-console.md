@@ -21,6 +21,19 @@ Type one or more `;`-separated statements in the top pane and press **Execute**.
 last statement's result set fills the grid below; an error, or a statement with no
 result set, shows as text instead.
 
+## Column names that need quotes
+
+Columns keep their SAP names. Some of them are words of SQL, such as `PRIMARY` or
+`ORDER`, and some contain a slash. Write those in double quotes:
+
+```sql
+select "primary" from t006;
+select "/bic/zfield" from my_target;
+```
+
+Upper or lower case does not matter, with or without quotes. The same holds for
+`erpl-rev sql`.
+
 ## Layout
 
 - **Top pane** — `CL_GUI_TEXTEDIT`, editable, your SQL script (`;`-separated).

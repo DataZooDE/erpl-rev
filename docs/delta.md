@@ -158,6 +158,9 @@ only the fields you pass. The flags map one-to-one onto the registry:
 | `--allow-unreleased` | `allow_unreleased` | APE only: accept unreleased CDS (WARN-logged) |
 | `--columns` | `columns` | APE only: replicate this subset by name (empty = all) |
 
+Give `--keys` and `--chg-col` (fields `keys` and `chg_col`) the plain SAP names,
+never in quotes. `ORDER` or `/BIC/ZFIELD` is right as it is.
+
 Trigger-CDC targets need one more step after this — `erpl-rev cdc provision` — see
 [`cdc.md`](cdc.md).
 

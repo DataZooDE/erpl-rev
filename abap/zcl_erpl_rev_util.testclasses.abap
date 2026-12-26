@@ -10,7 +10,8 @@
 
 CLASS ltcl_pipe DEFINITION DEFERRED.
 CLASS ltcl_keys DEFINITION DEFERRED.
-CLASS zcl_erpl_rev_util DEFINITION LOCAL FRIENDS ltcl_pipe ltcl_keys.
+CLASS ltcl_ddl DEFINITION DEFERRED.
+CLASS zcl_erpl_rev_util DEFINITION LOCAL FRIENDS ltcl_pipe ltcl_keys ltcl_ddl.
 
 CLASS ltcl_pipe DEFINITION FINAL FOR TESTING
   DURATION SHORT
@@ -143,6 +144,62 @@ CLASS ltcl_keys IMPLEMENTATION.
     DO 7 TIMES.
       cl_abap_unit_assert=>assert_char_cp( act = lv exp = |*'K{ sy-index }'*| ).
     ENDDO.
+  ENDMETHOD.
+
+ENDCLASS.
+
+
+CLASS ltcl_ddl DEFINITION FINAL FOR TESTING
+  DURATION SHORT
+  RISK LEVEL HARMLESS.
+
+  PRIVATE SECTION.
+    METHODS reserved_word_is_quoted FOR TESTING.
+    METHODS names_for_open_sql_stay_plain FOR TESTING.
+    METHODS quote_names_handles_a_list FOR TESTING.
+    METHODS quoted_names_are_left_alone FOR TESTING.
+ENDCLASS.
+
+CLASS ltcl_ddl IMPLEMENTATION.
+
+  METHOD reserved_word_is_quoted.
+    " T006 has a column named PRIMARY. Unquoted, its CREATE TABLE is a parser
+    " error in DuckDB and the unit table cannot be replicated at all.
+    DATA(ls) = zcl_erpl_rev_util=>describe_table( iv_tab = 'T006' iv_target = 't006_ut' ).
+    " Backquotes: a literal in single quotes would lose the blank at the end.
+    cl_abap_unit_assert=>assert_true( act = xsdbool( ls-ddl CS `"PRIMARY" ` ) msg = ls-ddl ).
+    cl_abap_unit_assert=>assert_true(
+      act = xsdbool( ls-ddl CS `PRIMARY KEY ("MANDT","MSEHI")` ) msg = ls-ddl ).
+    cl_abap_unit_assert=>assert_true( act = xsdbool( ls-ddl_nopk CS `"PRIMARY" ` ) msg = ls-ddl_nopk ).
+    cl_abap_unit_assert=>assert_true( act = xsdbool( ls-ddl_nopk NS `PRIMARY KEY` ) msg = ls-ddl_nopk ).
+  ENDMETHOD.
+
+  METHOD names_for_open_sql_stay_plain.
+    " The same names feed Open SQL, IV_KEYS and the control tables, which do not
+    " take quotes.
+    DATA(ls) = zcl_erpl_rev_util=>describe_table( iv_tab = 'T006' iv_target = 't006_ut' ).
+    cl_abap_unit_assert=>assert_equals( act = ls-keys exp = `MANDT,MSEHI` ).
+    cl_abap_unit_assert=>assert_true( act = xsdbool( ls-col_list NS `"` ) msg = ls-col_list ).
+  ENDMETHOD.
+
+  METHOD quote_names_handles_a_list.
+    cl_abap_unit_assert=>assert_equals(
+      act = zcl_erpl_rev_util=>quote_names( `MANDT, /BIC/ZF` ) exp = `"MANDT","/BIC/ZF"` ).
+    cl_abap_unit_assert=>assert_initial( zcl_erpl_rev_util=>quote_names( `` ) ).
+  ENDMETHOD.
+
+  METHOD quoted_names_are_left_alone.
+    DATA(lt_lists) = VALUE string_table(
+      ( `"primary",*` )
+      ( `'GJAHR'` )
+      ( `(gjahr, bukrs)` )
+      ( `"A,B"` )
+      ( `"A  B"` )
+      ( `h.gjahr` ) ).
+    LOOP AT lt_lists INTO DATA(lv_list).
+      cl_abap_unit_assert=>assert_equals(
+        act = zcl_erpl_rev_util=>quote_names( lv_list ) exp = lv_list ).
+    ENDLOOP.
   ENDMETHOD.
 
 ENDCLASS.

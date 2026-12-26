@@ -148,7 +148,7 @@ CdcPlan HanaDialect::Plan(const CdcSpec &spec) const {
         std::string keycsv;
         for (size_t i = 0; i < spec.keys.size(); ++i) {
             if (i) keycsv += ",";
-            keycsv += Lower(spec.keys[i]);
+            keycsv += sqlname::QuoteIdent(Lower(spec.keys[i]));
         }
         p.netkeys_sql =
             // %STG% -- the DuckDB staging table this cycle loaded, substituted
