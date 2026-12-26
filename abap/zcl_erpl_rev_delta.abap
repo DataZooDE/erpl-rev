@@ -446,6 +446,31 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
                    |SAP-side subscription the cycle resumes|.
         RETURN.
       ENDIF.
+      " Two targets or two servers must not resume, or erase, one subscription.
+      " Only a new name is refused: what a target already holds keeps working.
+      IF is_state-subscriber_process <> state( is_state-target )-subscriber_process.
+        DATA(lv_new) = is_state-subscriber_process.
+        " ape_sub_name puts __ before the server's part, so no other name may hold it.
+        IF lv_new CS '__'.
+          rv_error = |subscriber_process { lv_new } holds __, which | &&
+                     |separates the server's part: SALES__QA is SALES of the server ERPL_REV_QA|.
+          RETURN.
+        ENDIF.
+        DATA(ls_same) = zcl_erpl_rev_util=>query(
+          |SELECT target FROM _erpl_rev_delta_state WHERE method IN ('APE_FULL','APE_DELTA') | &&
+          |AND upper(subscriber_process)=upper('{ q( lv_new ) }') | &&
+          |AND upper(source_from)=upper('{ q( is_state-source_from ) }') | &&
+          |AND target<>'{ q( is_state-target ) }'| ).
+        IF ls_same-error IS INITIAL AND ls_same-row_count > 0.
+          TYPES: BEGIN OF ty_same, target TYPE string, END OF ty_same.
+          DATA lt_same TYPE STANDARD TABLE OF ty_same WITH EMPTY KEY.
+          /ui2/cl_json=>deserialize( EXPORTING json = ls_same-rows CHANGING data = lt_same ).
+          READ TABLE lt_same INTO DATA(ls_first) INDEX 1.
+          rv_error = |{ lv_new } is already the subscriber name of target | &&
+                     |{ ls_first-target } for { is_state-source_from }|.
+          RETURN.
+        ENDIF.
+      ENDIF.
       IF zcl_erpl_rev_util=>gv_dest <> 'ERPL_REV' AND
          strlen( ape_sub_name( is_state-subscriber_process ) ) > 30.
         rv_error = |subscriber_process with the server's part, | &&

@@ -215,3 +215,19 @@ TEST_CASE("abap: the server field is offered when there is another server, and i
     CHECK(Has(other, "LIKE 'ERPL/_REV/_%'"));
     CHECK(Has(other, "lv_n > 0"));
 }
+
+// ERPL_REV with SALES__QA and ERPL_REV_QA with SALES would share one subscription.
+TEST_CASE("abap: a new APE subscriber name is not one that is taken", "[destination][abap]") {
+    const std::string reg = Method("ZCL_ERPL_REV_DELTA", "register");
+    // A name the target already holds stays usable, __ or not.
+    const auto fresh = reg.find("IF is_state-subscriber_process <> state( is_state-target )-subscriber_process.");
+    REQUIRE(fresh != std::string::npos);
+    const auto two = reg.find("IF lv_new CS '__'.");
+    REQUIRE(two != std::string::npos);
+    CHECK(fresh < two);
+    CHECK(Has(reg, "upper(subscriber_process)=upper('{ q( lv_new ) }')"));
+    CHECK(Has(reg, "upper(source_from)=upper('{ q( is_state-source_from ) }')"));
+    CHECK(Has(reg, "AND target<>'{ q( is_state-target ) }'"));
+    CHECK(Has(reg, "is already the subscriber name of target"));
+    CHECK(two < reg.find("INSERT INTO _erpl_rev_delta_state"));
+}

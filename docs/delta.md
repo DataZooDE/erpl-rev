@@ -88,8 +88,9 @@ the other methods.
 
 [Another server](server.md#a-second-server-at-the-same-sap-system) than
 `ERPL_REV` adds the rest of its name in SAP (`SALES` becomes `SALES__QA` at
-`ERPL_REV_QA`), and the whole name may have 30 characters. Do not use such a name
-by hand at `ERPL_REV`.
+`ERPL_REV_QA`), and the whole name may have 30 characters. For that reason a new
+name with `__` is refused, and so is a name that another target of the same CDS
+view already has. A target that already holds such a name keeps it.
 
 Column subset (`--columns`): replicate only the named stream fields — the
 target will contain exactly those columns. Key columns you omit are added
