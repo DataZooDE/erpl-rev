@@ -21,6 +21,21 @@ can now be replicated. SAP's unit table `T006` is an example.
 - In your own SQL, write these names in quotes. See
   [`sql-console.md`](sql-console.md#column-names-that-need-quotes).
 
+## Parallel and mass loads could leave out rows with small letters
+
+The background worker turned its filter into capital letters. A key range up to
+`ttj` ended at `TTJ`, and the rows behind it were missing without an error. This is
+repaired in the report `Z_ERPL_REV_REPL_WORKER`, so upgrade the ABAP objects.
+
+Load a table again if both hold:
+
+- you loaded it with `mass run`, or in parallel (`--parallel`, `--jobs`), and
+- it was cut on a text column with small letters in its values, or `--where` holds
+  a value with small letters.
+
+To see whether rows are missing, compare the number of rows with SAP. Loads cut on a
+number, without such a value in `--where`, were not affected.
+
 ## SNAPSHOT schema changes, change log, and concurrent runs
 
 For anyone coming from 2026.9.26.1 or earlier:
