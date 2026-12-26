@@ -306,7 +306,7 @@ Cli ParseArgs(int argc, char **argv) {
         // an unset variable gives an empty one, which must not mean ERPL_REV.
         if (key == "--destination") {
             const std::string v = take_value();
-            if (v.empty()) {
+            if (v.empty() || v[0] == '-') {
                 std::fprintf(stderr, "erpl-rev: --destination needs a name, for example "
                                      "ERPL_REV_QA.\n");
                 c.bad_args = true;
@@ -415,6 +415,14 @@ Cli ParseArgs(int argc, char **argv) {
     // with no error and no hint. Found while wiring the upgrade lane, which
     // could not point at the fixture it had just unpacked.
     if (c.db_set) c.cmd.db_path = c.db_path;
+    // The one place every command passes: no command starts with a bad name.
+    std::string name = c.destination.empty() ? cli::Env("ERPL_REV_DESTINATION") : c.destination;
+    if (!c.bad_args && !c.help && !c.smoke && !name.empty()) {
+        if (const std::string bad = cli::CheckDestination(name); !bad.empty()) {
+            std::fprintf(stderr, "erpl-rev: %s\n", bad.c_str());
+            c.bad_args = true;
+        }
+    }
     return c;
 }
 

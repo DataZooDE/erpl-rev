@@ -153,4 +153,22 @@ TEST_CASE("program: a server leaves the database of another one as it was", "[pr
     CHECK((Bytes(file) == before));   // no dump of the file
     CHECK_THAT(Count(file, "orders"), ContainsSubstring(":1"));
 }
+TEST_CASE("program: a bad destination stops every command", "[program]") {
+    Home h;
+    // A following option is not a value.
+    for (const std::vector<std::string> &args : std::vector<std::vector<std::string>>{
+             {"abap", "export", "out", "--destination", "--help"},
+             {"abap", "export", "out", "--destination=--quiet"},
+             {"abap", "export", "out", "--destination", "NOPE"},
+             {"sql", "--destination", "--quiet", "SELECT 1"}}) {
+        const Run r = h.Program(args);
+        INFO(r.out);
+        CHECK(r.code == 2);
+        CHECK_FALSE(fs::exists(h.dir / "out"));
+    }
+    const Run r = h.Program({"abap", "export", "out"}, "ERPL_REV_DESTINATION=NOPE");
+    CHECK(r.code == 2);
+    CHECK_FALSE(fs::exists(h.dir / "out"));
+    CHECK(h.Program({"abap", "export", "out", "--destination", "erpl_rev_qa"}).code == 0);
+}
 #endif
