@@ -300,7 +300,17 @@ Cli ParseArgs(int argc, char **argv) {
             return "";
         };
 
-        if (key == "--quack") {
+        // One name for the server, the commands, setup and doctor. A script with
+        // an unset variable gives an empty one, which must not mean ERPL_REV.
+        if (key == "--destination") {
+            const std::string v = take_value();
+            if (v.empty()) {
+                std::fprintf(stderr, "erpl-rev: --destination needs a name, for example "
+                                     "ERPL_REV_QA.\n");
+                c.bad_args = true;
+            }
+            c.destination = c.cmd.destination = c.setup.destination = v;
+        } else if (key == "--quack") {
             c.quack = true;
             if (has_inval) { c.quack_listen = inval; c.quack_listen_set = true; }
         } else if (key == "--quack-listen") {
@@ -334,8 +344,6 @@ Cli ParseArgs(int argc, char **argv) {
         } else if (c.verb == Verb::Serve && key == "--program-id") {
             c.program_id = take_value();
             c.program_id_set = true;
-        } else if (c.verb == Verb::Serve && key == "--destination") {
-            c.destination = take_value();
         } else if (c.verb == Verb::Serve && key == "--tunnel-secret") {
             c.tunnel_secret = take_value();
             c.tunnel_secret_set = true;
