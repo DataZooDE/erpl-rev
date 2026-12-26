@@ -528,25 +528,64 @@ TEST_CASE("setup of a second server creates its destination and nothing else", "
     CHECK_FALSE(all.run_setup_class);
 }
 
-TEST_CASE("plain setup upgrades older ABAP without touching the modules", "[setup][destination]") {
-    const Plan p = MakePlan(Seen("resp=[PONG from erpl-rev: hi]\n", "ERPL_REV"), DefaultOptions());
-    CHECK(p.deploy_objects);
-    CHECK_FALSE(p.run_mkfm);
-    CHECK_FALSE(p.run_setup_class);
-    CHECK_FALSE(p.create_function_group);
-    CHECK(MakePlan(Seen(Probe(ServerLine("ERPL_REV"), 1), "ERPL_REV"), DefaultOptions()).nothing_to_do);
+TEST_CASE("plain setup gives older ABAP the objects first and then asks it", "[setup][destination]") {
+    // Working or not, and also when the probe failed: nothing but the objects.
+    for (const std::string answer : {"resp=[PONG from erpl-rev: hi]\n",
+                                     "msg=[partner not reached]\n", "HTTP 500 Internal Error\n"}) {
+        INFO(answer);
+        Options o = DefaultOptions();
+        for (const bool given : {false, true}) {
+            o.program_set = given;
+            const Plan p = MakePlan(Seen(answer, "ERPL_REV"), o);
+            CHECK(p.deploy_objects);
+            CHECK(p.ask_again);
+            CHECK_FALSE(p.create_function_group);
+            CHECK_FALSE(p.run_mkfm);
+            CHECK_FALSE(p.run_setup_class);
+            CHECK_FALSE(p.nothing_to_do);
+        }
+    }
+    const Plan now = MakePlan(Seen(Probe(ServerLine("ERPL_REV"), 1), "ERPL_REV"), DefaultOptions());
+    CHECK(now.nothing_to_do);
+    CHECK_FALSE(now.ask_again);
 }
 
-TEST_CASE("another server keeps MKFM away unless modules are missing", "[setup][destination]") {
-    const auto lines = ServerLine("ERPL_REV", 2) + ServerLine("ERPL_REV_QA");
-    auto silent = [&](int functions) {
-        return MakePlan(Seen("msg=[x]\n" + Probe(lines, 2, functions).substr(Probe(lines, 2).find("s_develop")),
-                             "ERPL_REV"),
-                        DefaultOptions());
+TEST_CASE("plain setup changes an existing ERPL_REV only when asked", "[setup][destination]") {
+    auto plan = [](const std::string &lines, int count, int functions, const Options &o) {
+        return MakePlan(Seen(Probe(lines, count, functions), "ERPL_REV"), o);
     };
-    CHECK(silent(10).run_setup_class);
-    CHECK_FALSE(silent(10).run_mkfm);
-    CHECK(silent(9).run_mkfm);
+    // There, in registration mode, but silent: no setup class. MKFM only when
+    // no other server is there, or modules are missing.
+    const auto silent = ServerLine("ERPL_REV", 2);
+    const auto two = silent + ServerLine("ERPL_REV_QA");
+    CHECK_FALSE(plan(silent, 1, 10, DefaultOptions()).run_setup_class);
+    CHECK(plan(silent, 1, 10, DefaultOptions()).run_mkfm);
+    CHECK_FALSE(plan(two, 2, 10, DefaultOptions()).run_setup_class);
+    CHECK_FALSE(plan(two, 2, 10, DefaultOptions()).run_mkfm);
+    CHECK(plan(two, 2, 9, DefaultOptions()).run_mkfm);
+    // Not there: the setup class creates it.
+    CHECK(plan(ServerLine("ERPL_REV_QA"), 1, 10, DefaultOptions()).run_setup_class);
+    // Given values are written, whether the server answers or not.
+    for (const auto &lines : {silent, ServerLine("ERPL_REV")}) {
+        Options o = DefaultOptions();
+        o.gwserv_set = true;
+        const Plan p = plan(lines, 1, 10, o);
+        CHECK(p.refresh_setup_class);
+        CHECK(p.run_setup_class);
+    }
+    // Everything answers but modules are missing.
+    const Plan some = plan(ServerLine("ERPL_REV"), 1, 9, DefaultOptions());
+    CHECK(some.create_function_group);
+    CHECK(some.run_mkfm);
+    CHECK_FALSE(some.run_setup_class);
+    // Other values than the resolved ones are shown, not changed.
+    const Plan other = plan(ServerLine("ERPL_REV", 0, "", false, "MINE", "sapgw42"), 1, 10,
+                            DefaultOptions());
+    CHECK(other.nothing_to_do);
+    CHECK(HasStepContaining(other, "program id MINE, gateway service sapgw42"));
+    CHECK(HasStepContaining(other, "only with --program-id or --gwserv"));
+    CHECK_FALSE(HasStepContaining(plan(ServerLine("ERPL_REV"), 1, 10, DefaultOptions()),
+                                  "only with --program-id"));
 }
 
 TEST_CASE("the handout of a second server keeps the other lines", "[setup][destination]") {

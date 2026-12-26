@@ -513,8 +513,8 @@ Plan MakePlan(const Diagnosis &d, const Options &o) {
             p.create_destination = true;
         } else if (!d.probe_present || older) {
             if (p.blocked.empty())
-                p.blocked = "The ABAP objects in SAP are older than this version. All servers "
-                            "share them: run plain `erpl-rev setup` once to upgrade them, then "
+                p.blocked = "The ABAP objects in SAP are older than this version, or they do not "
+                            "run. All servers share them: run plain `erpl-rev setup` once, then "
                             "this again.";
         } else {
             p.create_function_group = p.run_mkfm = modules_missing;
@@ -533,32 +533,38 @@ Plan MakePlan(const Diagnosis &d, const Options &o) {
             }
         }
     } else if (older) {
-        // Only the objects: the modules and the destination are as they were.
-        p.deploy_objects = true;
-        if (!d.destination_ok) {
-            p.create_function_group = p.run_mkfm = !others || modules_missing;
-            p.run_setup_class = true;
-        }
+        // Older ABAP, or a probe that failed: what is missing is not known yet.
+        // Only the objects now; the new ABAP is asked for the rest.
+        p.deploy_objects = p.ask_again = true;
     } else if (!d.objects_present || !d.probe_present) {
         p.deploy_objects = true;
         p.create_function_group = true;
         p.run_mkfm = true;
         p.run_setup_class = true;
-    } else if (!d.destination_ok) {   // includes "probe absent, so unproven"
-        // Objects are there but the round trip does not work. Re-running the two
-        // classruns is cheap and idempotent, and repairs the common case of a
-        // system that reaped $TMP or never had the setup class run.
-        p.create_function_group = p.run_mkfm = !others || modules_missing;
-        p.run_setup_class = true;
-    } else if ((o.program_set || o.gwserv_set) && !p.deploy_objects) {
-        // Objects are there and the round trip works, but the operator
-        // explicitly asked for a program id or gateway service: the deployed
-        // setup class still carries the old baked-in values. Re-render and
-        // redeploy just that class, then run the fresh one. A full deploy
-        // would regenerate everything anyway, so this only fires when it does
-        // not; re-running with unchanged values rewrites identical source.
-        p.refresh_setup_class = true;
-        p.run_setup_class = true;
+    } else {
+        // An existing ERPL_REV is changed only with --program-id or --gwserv.
+        const ServerSeen *own = FindServer(d, cli::kDefaultDestination);
+        const bool there = own && OptionOf(own->opts, "H") == "%%RFCSERVER%%";
+        const bool asked = o.program_set || o.gwserv_set;
+        // Re-running MKFM and the setup class repairs a system that reaped
+        // $TMP or never had them run.
+        p.create_function_group = p.run_mkfm =
+            modules_missing || (!d.destination_ok && !others);
+        if (asked) {
+            // The deployed setup class still carries the old baked-in values.
+            p.refresh_setup_class = p.run_setup_class = true;
+        } else if (!d.destination_ok && !there) {
+            p.run_setup_class = true;
+        }
+        if (!asked && there &&
+            (OptionOf(own->opts, "N") != o.program_id ||
+             OptionOf(own->opts, "g") != GwService(o.gwserv))) {
+            p.manual_steps.push_back(
+                "The destination ERPL_REV has other values (program id " +
+                OptionOf(own->opts, "N") + ", gateway service " + OptionOf(own->opts, "g") +
+                ") than the ones resolved here (" + o.program_id + ", " + GwService(o.gwserv) +
+                "). setup changes an existing ERPL_REV only with --program-id or --gwserv.");
+        }
     }
 
     // Two servers under one program ID share the calls of both destinations.
@@ -1069,7 +1075,7 @@ int RunSetup(Options o) {
     if (!d.gateway_reachable && !d.gateway_unknown && o.tunnel_secret.empty())
         OfferTunnel(o, interactive);
 
-    const Plan p = MakePlan(d, o);
+    Plan p = MakePlan(d, o);
 
     if (!p.blocked.empty()) {
         std::cout << "Refusing to run: " << p.blocked << "\n";
@@ -1085,6 +1091,9 @@ int RunSetup(Options o) {
         if (p.deploy_objects)
             std::cout << "  · deploy " << abap::ProductionAssets().size()
                       << " ABAP objects into " << p.target_package << on_request << "\n";
+        if (p.ask_again)
+            std::cout << "  · then ask the new ABAP, and create only what is missing "
+                         "(function modules, destination ERPL_REV)\n";
         if (p.create_function_group)
             std::cout << "  · create function group ZERPL_REV in " << p.target_package
                       << on_request << "\n";
@@ -1178,6 +1187,22 @@ int RunSetup(Options o) {
             }
         }
     }
+    if (p.ask_again) {
+        // Once: the ABAP that is there now says what is missing.
+        d = Diagnose(o);
+        p = MakePlan(d, o);
+        p.deploy_objects = false;
+        if (!d.lists_servers) {
+            p = Plan{};
+            p.blocked = "the new ABAP did not answer, so nothing else was changed. Look at "
+                        "the objects in SAP and run setup again.";
+        }
+        if (!p.blocked.empty()) {
+            std::cout << "  FAIL " << p.blocked << "\n";
+            failures++;
+            p = Plan{};
+        }
+    }
     if (p.create_function_group) {
         // Must exist before MKFM: RS_FUNCTIONMODULE_INSERT fails with
         // invalid_function_pool otherwise, and nothing else creates it.
@@ -1257,7 +1282,7 @@ int RunSetup(Options o) {
     // trip happened, so that is the one setup makes.
     const Check *rt = after.Find("sap.destination");
     if (rt && rt->status == Status::Ok) {
-        std::cout << "\nRound trip verified: ABAP called out through " << o.program_id
+        std::cout << "\nRound trip verified: ABAP called out through " << NameOf(o.destination)
                   << " and got an answer.\n";
         return failures ? 1 : 0;
     }

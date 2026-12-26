@@ -142,6 +142,8 @@ struct Plan {
     bool refresh_setup_class = false;
     // Create the destination of another server than ERPL_REV, and only that.
     bool create_destination = false;
+    // The ABAP in SAP is older: deploy, then diagnose and plan once more.
+    bool ask_again = false;
     std::string target_package;        // resolved "$TMP" or ZERPL_CORE
     bool needs_transport = false;      // the package is transportable
     std::string transport;             // the request to record on; empty for $TMP

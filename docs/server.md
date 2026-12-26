@@ -128,8 +128,9 @@ command and change of triggers pings the server first and stops if two answer.
 servers older than this version cannot be told apart.
 
 `setup --destination` creates the destination and nothing else. It never changes
-`ERPL_REV`. It stops if the ABAP objects are older than the command line, and if
-the destination exists with other values (`--program-id` or `--gwserv` change it).
+`ERPL_REV`. It stops if the ABAP objects are older than the command line or do not
+run, and if the destination exists with other values (`--program-id` or `--gwserv`
+change it). Plain `setup` changes an existing `ERPL_REV` only with those two.
 To remove a server, see [`operations.md`](operations.md#adding-and-removing-a-server).
 
 If this host has no route to the gateway at all, there is a tunnel —

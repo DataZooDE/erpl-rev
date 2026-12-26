@@ -10,10 +10,12 @@ Nothing to do for a single server: names, jobs and triggers stay as they are.
 
 The ABAP objects are shared, so upgrade them once, first, with plain
 `erpl-rev setup` at a quiet moment (activating can end a running job). Then
-upgrade each server. There is nothing to migrate. On a system that works, this
-`setup` only deploys the objects: it does not regenerate the function modules or
-recreate the destination. Earlier versions of `setup` did not upgrade a working
-system at all. A second server is added with
+upgrade each server. There is nothing to migrate. `setup` deploys the objects
+first and then asks the new ABAP what is missing. It regenerates the function
+modules only if some are missing, or if no server answers and no other one is
+there. It changes an existing `ERPL_REV` destination only with `--program-id` or
+`--gwserv`. Earlier versions of `setup` did not upgrade a working system at all.
+A second server is added with
 [`setup --destination`](server.md#a-second-server-at-the-same-sap-system).
 
 ## Columns named like an SQL word, and names with a slash
