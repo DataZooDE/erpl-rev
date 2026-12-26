@@ -109,6 +109,50 @@ TEST_CASE("tick_planner: backoff doubles with each consecutive failure", "[plan]
     }
 }
 
+TEST_CASE("tick_planner: a new target gets its turn beside busy ones", "[plan]") {
+    // It counted as one second late for ever, so two targets that were two seconds late on every
+    // tick kept it out of a budget of two. Unparked is the same: fail_count 0, tried a minute ago.
+    for (const double last_attempt : {0.0, kNow - 60}) {
+        auto t = T("new", "micro:2", 0);
+        t.lease_epoch = last_attempt;
+        CHECK(Has(PlanTick({T("busy1", "micro:1", kNow - 3), T("busy2", "micro:1", kNow - 3), t}, {},
+                           Daemon(), kNow), "new"));
+    }
+}
+
+TEST_CASE("tick_planner: failing targets do not keep a healthy one out", "[plan]") {
+    // Most overdue by their last success, so two of them took both slots on every tick.
+    for (const double last_success : {0.0, kNow - 999999}) {
+        std::vector<TargetRow> t{T("broken1", "hourly", last_success), T("broken2", "hourly", last_success),
+                                 T("healthy", "micro:1", kNow - 3)};
+        for (int i = 0; i < 2; ++i) {
+            t[i].status = "ERROR";
+            t[i].fail_count = 1;
+            t[i].lease_epoch = kNow - 3;
+        }
+        CHECK(Has(PlanTick(t, {}, Daemon(), kNow), "healthy"));
+        // ... and one interval after its last attempt it is its turn beside busy ones, however
+        // often it failed: a cause that is gone must not cost a nightly target 64 days.
+        t[0].fail_count = 6;
+        t[0].last_run_epoch = 0;
+        t[0].lease_epoch = kNow - 3700;
+        t.push_back(T("healthy2", "micro:1", kNow - 3));
+        CHECK(Has(PlanTick(t, {}, Daemon(), kNow), "broken1"));
+    }
+}
+
+TEST_CASE("tick_planner: a cycle that died keeps its place, also after earlier failures", "[plan]") {
+    // It waits for an hour already, until its lease runs out: no backoff on top, and no later place.
+    for (const int fails : {0, 2}) {
+        auto t = T("died", "nightly", kNow - 5 * 86400);
+        t.status = "RUNNING";
+        t.fail_count = fails;
+        t.lease_epoch = kNow - 3601;
+        CHECK(Has(PlanTick({T("busy1", "micro:1", kNow - 7200), T("busy2", "micro:1", kNow - 7200), t}, {},
+                           Daemon(), kNow), "died"));
+    }
+}
+
 TEST_CASE("tick_planner: backoff is capped so a target still retries", "[plan]") {
     // Without a cap, 2^30 intervals means "never again".
     auto t = T("dead", "micro:10", kNow - 100000);

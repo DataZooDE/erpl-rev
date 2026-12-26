@@ -24,6 +24,7 @@ CLASS zcl_erpl_rev_apetest DEFINITION PUBLIC FINAL CREATE PUBLIC.
   PRIVATE SECTION.
     DATA: mv_pass TYPE i, mv_fail TYPE i, mo TYPE REF TO if_oo_adt_classrun_out.
     METHODS ok IMPORTING cond TYPE abap_bool what TYPE string detail TYPE string DEFAULT ''.
+    METHODS seed.
     METHODS m2_release_gate.
     METHODS m3_full_cycle.
 ENDCLASS.
@@ -45,6 +46,9 @@ CLASS zcl_erpl_rev_apetest IMPLEMENTATION.
         mv_fail = mv_fail + 1.
         out->write( |DUMP: { lx->get_text( ) }| ).
     ENDTRY.
+    " Nothing stays registered: the daemon of a later suite would run these targets, and one slow
+    " cycle on its tick thread starves the target that suite watches.
+    zcl_erpl_rev_util=>query( `DELETE FROM _erpl_rev_delta_state WHERE starts_with(target, 'ape_t_')` ).
     out->write( |APE RESULT pass={ mv_pass } fail={ mv_fail }| ).
   ENDMETHOD.
 
@@ -118,10 +122,30 @@ CLASS zcl_erpl_rev_apetest IMPLEMENTATION.
     mo->write( |APEDLTN RESULT pass={ mv_pass } fail={ mv_fail }| ).
   ENDMETHOD.
 
+  METHOD seed.
+    " Seven rows, four of them with the characters that break a careless CSV reader.
+    SELECT COUNT(*) FROM zerpl_ape_t INTO @DATA(lv_rows).
+    IF lv_rows > 0.
+      RETURN.
+    ENDIF.
+    DATA lt TYPE STANDARD TABLE OF zerpl_ape_t WITH EMPTY KEY.
+    lt = VALUE #( waers = 'EUR' rev = 1
+      ( rid = 'H0001' descr = 'comma,inside' amount = '1.00' qty = 1 )
+      ( rid = 'H0002' descr = 'quote"inside' amount = '-2.50' qty = 2 )
+      ( rid = 'H0003' descr = 'both,"and more' amount = '3.00' qty = 3 )
+      ( rid = 'H0004' descr = 'back\slash and ;' amount = '-4.75' qty = 4 )
+      ( rid = 'R0001' descr = 'row one' amount = '10.00' qty = 1 )
+      ( rid = 'R0002' descr = 'row two' amount = '20.00' qty = 2 )
+      ( rid = 'R0003' descr = 'row three' amount = '30.00' qty = 3 ) ).
+    INSERT zerpl_ape_t FROM TABLE @lt.
+    COMMIT WORK AND WAIT.
+  ENDMETHOD.
+
   METHOD m1_register_gates.
     " FR-2: APE registration probes the source and fails fast with a telling
     " error. The negative gates run before any server contact, so they need
     " no running server; the positive path does.
+    seed( ).
     DATA ls TYPE zcl_erpl_rev_delta=>ty_state.
     ls-target = 'ape_t_neg1'.
     ls-method = 'APE_DELTA'.
