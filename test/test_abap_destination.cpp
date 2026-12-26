@@ -231,3 +231,13 @@ TEST_CASE("abap: a new APE subscriber name is not one that is taken", "[destinat
     CHECK(Has(reg, "is already the subscriber name of target"));
     CHECK(two < reg.find("INSERT INTO _erpl_rev_delta_state"));
 }
+
+// A type 3 destination ERPL_REV_QA is refused; the next call must not go to it.
+TEST_CASE("abap: a destination is taken only after every check", "[destination][abap]") {
+    const std::string use = Method("ZCL_ERPL_REV_UTIL", "use_destination");
+    const auto last = use.rfind("rv_error =");
+    REQUIRE(last != std::string::npos);
+    const auto take = use.find("gv_dest = lv_d.");
+    REQUIRE(take != std::string::npos);
+    CHECK(last < take);
+}

@@ -579,7 +579,6 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
                    |without __ and not ending in _)|.
         RETURN.
       ENDIF.
-      gv_dest = lv_d.
       DATA lv_dest TYPE rfcdes-rfcdest.
       lv_dest = lv_d.
       SELECT SINGLE rfcdest FROM rfcdes
