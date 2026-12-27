@@ -46,7 +46,10 @@ struct Home {
                           " XDG_RUNTIME_DIR=" + home + " DO_NOT_TRACK=1 "
                           "DATAZOO_DISABLE_TELEMETRY=1 SAP_HOST=127.0.0.1 SAP_PORT=1 "
                           "SAP_USER=nobody SAP_PASSWORD=none ERPL_REV_GWHOST=127.0.0.1 "
-                          "ERPL_REV_GWSERV=1 " + env + " timeout 30 " + Quoted(ERPL_REV_PROGRAM);
+                          "ERPL_REV_GWSERV=1 " + env +
+                          // macOS has no timeout command
+                          " perl -e 'alarm 30; exec @ARGV or exit 127' " +
+                          Quoted(ERPL_REV_PROGRAM);
         for (const auto &a : args) cmd += " " + Quoted(a);
         cmd += " </dev/null >out.txt 2>&1";
         const int rc = std::system(cmd.c_str());
