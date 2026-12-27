@@ -17,6 +17,9 @@
 #include <vector>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX        // or windows.h turns std::min into a macro
+#endif
 // winsock2 must precede windows.h, or windows.h pulls in the winsock 1.1
 // declarations and every socket symbol collides.
 #include <winsock2.h>

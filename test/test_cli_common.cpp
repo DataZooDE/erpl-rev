@@ -354,9 +354,9 @@ TEST_CASE("destination: which names are allowed", "[cli][destination]") {
         INFO(good);
         CHECK(CheckDestination(good).empty());
     }
-    std::string small = "erpl_rev_qa";
-    CheckDestination(small);
-    CHECK(small == "ERPL_REV_QA");
+    std::string lower = "erpl_rev_qa";
+    CheckDestination(lower);
+    CHECK(lower == "ERPL_REV_QA");
     for (std::string bad : {"", "QA", "ERPL_RE", "ERPL_REV_", "ERPL_REV__QA", "ERPL_REV-QA",
                             "ERPL_REV QA", "ERPL_REV'", "ERPL_REV_ABCDEFGHIJKLMNOPQ",   // 26
                             "ERPL_REV2", "ERPL_REVERSE", "ERPL_REV_QA_"}) {
