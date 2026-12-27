@@ -2066,6 +2066,11 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
 
   METHOD schedule.
     DATA(lv_job) = zcl_erpl_rev_util=>job_name( 'DELTA' ).
+    DATA(lv_min) = COND i( WHEN iv_minutes > 0 THEN iv_minutes ELSE 1 ).
+    IF iv_remove = abap_false AND lv_min >= 1440000.
+      rv_msg = |ERROR: every { lv_min } min is too long, at most 999 days|.
+      RETURN.
+    ENDIF.
     " Remove any existing scheduled/released/ready periodic job of this name first
     " (status S=scheduled, R=released/ready, Y=ready, P=planned), so a re-schedule
     " just re-times it instead of stacking duplicates.
@@ -2089,7 +2094,6 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    DATA(lv_min) = COND i( WHEN iv_minutes > 0 THEN iv_minutes ELSE 1 ).
     DATA lv_jc TYPE btcjobcnt.
     CALL FUNCTION 'JOB_OPEN'
       EXPORTING jobname = lv_job IMPORTING jobcount = lv_jc EXCEPTIONS OTHERS = 1.
@@ -2106,11 +2110,27 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     " Schedule it to start now and repeat every lv_min minutes (the cron). An
     " explicit start date/time + PRDMINS is the canonical way to create a PERIODIC
     " job (more reliable than STRTIMMED, which is geared to a one-off immediate run).
+    " The interval goes in as digits of a fixed length: two for minutes, two for hours,
+    " three for days. A number of type i raises CX_SY_DYN_CALL_ILLEGAL_TYPE.
+    DATA: lv_pm TYPE tbtcjob-prdmins,
+          lv_ph TYPE tbtcjob-prdhours,
+          lv_pd TYPE tbtcjob-prddays.
+    lv_pm = lv_min MOD 60.
+    lv_ph = ( lv_min DIV 60 ) MOD 24.
+    lv_pd = lv_min DIV 1440.
     CALL FUNCTION 'JOB_CLOSE'
       EXPORTING jobcount = lv_jc jobname = lv_job
-                sdlstrtdt = sy-datum sdlstrttm = sy-uzeit prdmins = lv_min
+                sdlstrtdt = sy-datum sdlstrttm = sy-uzeit
+                prdmins = lv_pm prdhours = lv_ph prddays = lv_pd
       EXCEPTIONS OTHERS = 1.
-    IF sy-subrc <> 0. rv_msg = |ERROR: JOB_CLOSE subrc { sy-subrc }|. RETURN. ENDIF.
+    IF sy-subrc <> 0.
+      rv_msg = |ERROR: JOB_CLOSE subrc { sy-subrc }|.
+      " A job without a start would stay in SM37 for ever.
+      CALL FUNCTION 'BP_JOB_DELETE'
+        EXPORTING jobcount = lv_jc jobname = lv_job forcedmode = abap_true commitmode = abap_true
+        EXCEPTIONS OTHERS = 0.
+      RETURN.
+    ENDIF.
 
     rv_msg = |scheduled '{ lv_job }' to run every { lv_min } min| &&
              COND string( WHEN lv_removed > 0 THEN | (replaced { lv_removed } old)| ELSE `` ) &&

@@ -170,6 +170,23 @@ bool Has(const std::string &text, const std::string &part) {
 
 } // namespace
 
+TEST_CASE("The periodic job gets its interval in the types SAP takes", "[abap][schedule]") {
+    // JOB_CLOSE takes minutes, hours and days as digits of a fixed length. A number of
+    // type i ends with CX_SY_DYN_CALL_ILLEGAL_TYPE, and two digits hold no 120 minutes.
+    const std::string body = Method("ZCL_ERPL_REV_DELTA", "schedule");
+    CHECK(body.find("prdmins = lv_min") == std::string::npos);
+    for (const char *f : {"prdmins", "prdhours", "prddays"}) {
+        INFO(f);
+        CHECK(body.find("TYPE tbtcjob-" + std::string(f)) != std::string::npos);
+        CHECK(body.find(std::string(f) + " = lv_") != std::string::npos);
+    }
+    CHECK(body.find("lv_min MOD 60") != std::string::npos);
+    // Nothing half made stays behind when the last step fails.
+    const auto close = body.find("CALL FUNCTION 'JOB_CLOSE'");
+    REQUIRE(close != std::string::npos);
+    CHECK(body.find("ERROR: every", 0) < close);
+}
+
 TEST_CASE("abap: a destination is ERPL_REV or ERPL_REV_<something>", "[destination][abap]") {
     const std::string use = Method("ZCL_ERPL_REV_UTIL", "use_destination");
     CHECK(Has(use, "NP 'ERPL_REV_*'"));
