@@ -90,7 +90,10 @@ the other methods.
 `ERPL_REV` adds the rest of its name in SAP (`SALES` becomes `SALES__QA` at
 `ERPL_REV_QA`), and the whole name may have 30 characters. For that reason a new
 name with `__` is refused, and so is a name that another target of the same CDS
-view already has. A target that already holds such a name keeps it.
+view already has. A target that already holds such a name keeps it. So before you
+add `ERPL_REV_QA`, look at `erpl-rev sync ls` of `ERPL_REV`: an old target with a
+name like `SALES__QA` would share its subscription with `SALES` of the new server.
+Drop it and create it again with another name first.
 
 Column subset (`--columns`): replicate only the named stream fields — the
 target will contain exactly those columns. Key columns you omit are added

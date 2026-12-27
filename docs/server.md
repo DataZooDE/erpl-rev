@@ -124,8 +124,9 @@ system, queue no command, and create or change no file.
 Never start two servers under one program ID: the gateway spreads the calls over
 both, and loads fail or land in the wrong database. Every load, cycle, queued
 command and change of triggers pings the server first and stops if two answer.
-`doctor` says so too. Both can only notice what they see in those pings, and two
-servers older than this version cannot be told apart.
+`doctor` says so too. The gateway goes round all registrations in a ring, so they
+ask once more than a server registered itself (`ERPL_REV_REG_COUNT`). Two servers
+older than this version cannot be told apart.
 
 `setup --destination` creates the destination and nothing else. It never changes
 `ERPL_REV`. It stops if the ABAP objects are older than the command line or do not
