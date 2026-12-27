@@ -292,8 +292,8 @@ std::vector<std::pair<std::string, std::string>> GeneratedPrograms() {
 }
 
 std::string Stored(const std::string &name) {
-    std::ifstream in(std::string(ERPL_REV_TEST_FIXTURE_DIR) + "/generated/" + name + ".abap",
-                     std::ios::binary);
+    // As text: git gives the files Windows line ends on Windows.
+    std::ifstream in(std::string(ERPL_REV_TEST_FIXTURE_DIR) + "/generated/" + name + ".abap");
     std::stringstream ss;
     ss << in.rdbuf();
     return ss.str();
