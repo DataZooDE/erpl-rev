@@ -25,19 +25,26 @@ struct Endpoint {
     std::string db_path;   // LocalFile
     std::string uri;       // Quack, e.g. "quack:localhost:9494"
     std::string token;     // Quack
+    std::string destination;   // from the state file; empty when there is none
 
     // One sentence naming the choice and the reason, for stderr.
     std::string why;
+
+    // Set when no server can be chosen; Db::Open throws it.
+    std::string error;
 };
 
 // Selection order, with no silent fallback:
 //   1. --quack-url        -> quack
 //   2. --db <path>        -> that file, no probing (the explicit escape hatch)
-//   3. live server state  -> quack at its recorded URI and token
+//   3. live server state  -> quack at its recorded URI and token; without a
+//                            destination only that of ERPL_REV. `error` is set
+//                            when it does not run but other servers do.
 //   4. stale server state -> removed, continue
 //   5.                    -> ERPL_REV_DB_PATH, else ./erpl-rev.duckdb
 Endpoint Detect(const std::string &db_flag, const std::string &quack_url_flag,
-                const std::string &quack_token_flag);
+                const std::string &quack_token_flag,
+                const std::string &destination = "");
 
 // Thrown by Open with a message that names the convention rather than the
 // symptom -- "a server is running but no state file was found at X" beats a
@@ -67,6 +74,19 @@ private:
     Endpoint ep_;
     std::unique_ptr<DuckDbBridge> db_;
 };
+
+// The server a database file belongs to, "" for none. Reads only: no
+// migration, no init SQL, the file stays as it is. Throws when it cannot.
+std::string DatabaseOwner(const std::string &path);
+// Throws when `owner` is another server than `destination`.
+void RefuseForeignDatabase(const std::string &owner, const std::string &destination);
+
+// The view erpl_rev_server, in which a server tells its name. Written when a
+// server starts, never by opening the database.
+void WriteServerView(DuckDbBridge &db, const std::string &destination,
+                     const std::string &program_id);
+// What the view says; ERPL_REV when there is none (an older server).
+std::string ServerDestination(Db &db);
 
 // '...' with the apostrophe doubled. Rejects an embedded NUL.
 std::string SqlLiteral(const std::string &v);

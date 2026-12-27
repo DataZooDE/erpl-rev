@@ -79,6 +79,10 @@ SELECTION-SCREEN END OF SCREEN 0100.
 SELECTION-SCREEN BEGIN OF SCREEN 0200 AS SUBSCREEN.
 SELECTION-SCREEN BEGIN OF BLOCK tgt WITH FRAME TITLE t_tgt.
   SELECTION-SCREEN BEGIN OF LINE.
+    SELECTION-SCREEN COMMENT 1(24) c_rfcd FOR FIELD p_rfcd MODIF ID rfc.
+    PARAMETERS p_rfcd TYPE rfcdest DEFAULT 'ERPL_REV' MODIF ID rfc.
+  SELECTION-SCREEN END OF LINE.
+  SELECTION-SCREEN BEGIN OF LINE.
     SELECTION-SCREEN COMMENT 1(24) c_target FOR FIELD p_target.
     PARAMETERS p_target(120) TYPE c LOWER CASE VISIBLE LENGTH 40.
   SELECTION-SCREEN END OF LINE.
@@ -259,6 +263,7 @@ INITIALIZATION.
   c_kt     = 'Table in attached catalog'.
   c_dest   = 'Destination (path / ref)'.
   c_part   = 'Parquet partition by'.
+  c_rfcd   = 'erpl-rev server'.
   t_dlt    = 'Delta (incremental) + periodic schedule'.
   c_dlt    = 'Register as delta target'.
   c_dmeth  = 'Method (F1 = explain)'.
@@ -328,7 +333,7 @@ AT SELECTION-SCREEN ON HELP-REQUEST FOR p_dcad.
 AT SELECTION-SCREEN ON HELP-REQUEST FOR p_dsch.
   PERFORM help USING 'Run it automatically (background job)'
     'Install (or re-time) ONE SAP background job that wakes every "Refresh interval" and runs all DUE delta targets.'
-    ' It is the supported way to run delta on a schedule - monitor/stop it in SM37 (job ERPL_REV_DELTA).'
+    ' It is the supported way to run delta on a schedule - monitor/stop it in SM37 (job ERPL_REV_DELTA, or <server>_DELTA).'
     ' Off = run delta by hand (report Z_ERPL_REV_DELTA).'.
 AT SELECTION-SCREEN ON HELP-REQUEST FOR p_cdc.
   PERFORM help USING 'Capture physical deletes (trigger CDC)'
@@ -354,6 +359,15 @@ AT SELECTION-SCREEN.
 * table is known and parallel is chosen (DDIC-only describe, no RFC; only when
 * still blank, so a manual override sticks).
 AT SELECTION-SCREEN OUTPUT.
+  " Which server: shown only where there is a choice.
+  IF p_rfcd = 'ERPL_REV' AND zcl_erpl_rev_util=>has_other_servers( ) = abap_false.
+    LOOP AT SCREEN.
+      IF screen-group1 = 'RFC'.
+        screen-active = '0'.
+        MODIFY SCREEN.
+      ENDIF.
+    ENDLOOP.
+  ENDIF.
   IF p_bw = abap_false AND p_par = abap_true AND p_tab IS NOT INITIAL AND p_pcol IS INITIAL.
     DATA(ls_pd) = zcl_erpl_rev_util=>describe_table(
                     iv_tab = p_tab iv_target = 'x'
@@ -469,6 +483,10 @@ ENDCLASS.
 
 *----------------------------------------------------------------------*
 START-OF-SELECTION.
+  DATA(lv_nodest) = zcl_erpl_rev_util=>use_destination( p_rfcd ).
+  IF lv_nodest IS NOT INITIAL.
+    MESSAGE lv_nodest TYPE 'E'.
+  ENDIF.
   DATA(lv_target) = COND string( WHEN p_target IS NOT INITIAL THEN p_target
                                  ELSE to_lower( CONV string( p_tab ) ) ).
   DATA(lv_mode)   = COND string( WHEN p_ins = abap_true THEN 'INSERT' ELSE 'UPSERT' ).

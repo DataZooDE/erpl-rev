@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include "abap_skeletons.hpp"
 #include "sap_setup.hpp"
 
 using namespace erpl_rev::setup;
@@ -36,6 +37,8 @@ Diagnosis HealthyDiagnosis() {
     d.probe_present = true;
     d.destination_ok = true;
     d.gateway_reachable = true;
+    d.lists_servers = true;
+    d.functions = 10;
     return d;
 }
 
@@ -86,11 +89,16 @@ TEST_CASE("a missing probe class forces a deployment even when other objects exi
     // before ZCL_ERPL_REV_DIAG existed look complete, so setup would plan to
     // prove a round trip using a class it had never deployed.
     Diagnosis d = HealthyDiagnosis();
-    d.probe_present = false;
+    d.probe_present = d.lists_servers = false;   // a missing probe lists nothing
     d.destination_ok = false;
     const Plan p = MakePlan(d, DefaultOptions());
 
     CHECK(p.deploy_objects);
+    // And nothing else yet: what is missing is not known without the new probe.
+    CHECK(p.ask_again);
+    CHECK_FALSE(p.create_function_group);
+    CHECK_FALSE(p.run_mkfm);
+    CHECK_FALSE(p.run_setup_class);
 }
 
 TEST_CASE("package selection follows STMS, and --package overrides it", "[setup]") {
@@ -425,4 +433,224 @@ TEST_CASE("an explicit --program-id re-renders the setup class on a healthy syst
     CHECK(p.run_setup_class);       // the fresh class, not the stale one
     CHECK_FALSE(p.deploy_objects);  // the sources are fine; only the id is stale
     CHECK_FALSE(p.nothing_to_do);
+}
+
+// ---------------------------------------------------------------------------
+// A second server at the same SAP system: `setup --destination`.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+Options SecondOptions() {
+    Options o = DefaultOptions();
+    o.destination = o.program_id = "ERPL_REV_QA";
+    return o;
+}
+
+std::string ServerLine(const std::string &name, int rc = 0, const std::string &says = "",
+                       bool two = false, const std::string &pid = "",
+                       const std::string &gw = "sapgw00") {
+    return "server=" + name + " rc=" + std::to_string(rc) + " id=1a2b3c4d says=" +
+           (says.empty() ? name : says) + " two=" + (two ? "1" : "0") +
+           " opts=[H=%%RFCSERVER%%,g=" + gw + ",N=" + (pid.empty() ? name : pid) + ",Y=2]\n";
+}
+
+std::string Probe(const std::string &lines, int count, int functions = 10) {
+    return "subrc=0\necho=[hi] resp=[PONG from erpl-rev: hi]\ns_develop create=0 change=0 user=X\n"
+           "destinations count=" + std::to_string(count) + "\nfunctions count=" +
+           std::to_string(functions) + "\n" + lines;
+}
+
+// A complete system with the server ERPL_REV.
+Diagnosis Seen(const std::string &output, const std::string &destination) {
+    Diagnosis d = HealthyDiagnosis();
+    d.probe_present = d.destination_ok = false;
+    ReadProbe(output, destination, d);
+    return d;
+}
+
+} // namespace
+
+TEST_CASE("the probe's output: old form, new form, two servers, silent other", "[setup][destination]") {
+    const Diagnosis old = Seen("subrc=0\nresp=[PONG from erpl-rev: hi]\n", "ERPL_REV");
+    CHECK(old.probe_present);
+    CHECK(old.destination_ok);
+    CHECK_FALSE(old.lists_servers);
+
+    const Diagnosis d = Seen(Probe(ServerLine("ERPL_REV") + ServerLine("ERPL_REV_QA", 2), 2),
+                             "ERPL_REV");
+    CHECK(d.lists_servers);
+    CHECK(d.destination_ok);
+    CHECK(d.functions == 10);
+    REQUIRE(d.servers.size() == 2);
+    CHECK(d.servers[1].name == "ERPL_REV_QA");
+    CHECK(d.servers[1].rc == 2);
+    CHECK_THAT(d.servers[1].opts, ContainsSubstring("N=ERPL_REV_QA"));
+
+    CHECK_FALSE(Seen(Probe(ServerLine("ERPL_REV_QA", 2), 1), "ERPL_REV_QA").destination_ok);
+    CHECK_FALSE(Seen(Probe(ServerLine("ERPL_REV_QA", 0, "ERPL_REV"), 1), "ERPL_REV_QA").destination_ok);
+    CHECK(Seen(Probe(ServerLine("ERPL_REV", 0, "-", true), 1), "ERPL_REV").servers[0].two);
+    // No destination ERPL_REV at all: the probe is there all the same.
+    const Diagnosis gone = Seen("msg=[destination ERPL_REV does not exist]\n" +
+                                    Probe(ServerLine("ERPL_REV_QA"), 1).substr(8),
+                                "ERPL_REV_QA");
+    CHECK(gone.probe_present);
+}
+
+TEST_CASE("setup of a second server creates its destination and nothing else", "[setup][destination]") {
+    const Plan p = MakePlan(Seen(Probe(ServerLine("ERPL_REV"), 1), "ERPL_REV_QA"), SecondOptions());
+    CHECK(p.blocked.empty());
+    CHECK(p.create_destination);
+    CHECK_FALSE(p.deploy_objects);
+    CHECK_FALSE(p.create_function_group);
+    CHECK_FALSE(p.run_mkfm);
+    CHECK_FALSE(p.run_setup_class);
+    CHECK_FALSE(p.refresh_setup_class);
+    CHECK(HasStepContaining(p, "erpl-rev-basis-handout-ERPL_REV_QA.md"));
+
+    // It is there with the same values: nothing to do.
+    const auto both = Probe(ServerLine("ERPL_REV") + ServerLine("ERPL_REV_QA"), 2);
+    CHECK(MakePlan(Seen(both, "ERPL_REV_QA"), SecondOptions()).nothing_to_do);
+
+    // With other values: stop and show them, unless asked to change them.
+    const auto other = Probe(ServerLine("ERPL_REV_QA", 0, "", false, "OTHER"), 1);
+    Options o = SecondOptions();
+    CHECK_THAT(MakePlan(Seen(other, "ERPL_REV_QA"), o).blocked, ContainsSubstring("N=OTHER"));
+    o.program_set = true;
+    CHECK(MakePlan(Seen(other, "ERPL_REV_QA"), o).create_destination);
+
+    // Older ABAP is shared with ERPL_REV: not upgraded on the way.
+    const Plan old = MakePlan(Seen("resp=[PONG from erpl-rev: hi]\n", "ERPL_REV_QA"), SecondOptions());
+    CHECK_THAT(old.blocked, ContainsSubstring("erpl-rev setup"));
+
+    // A bare system: everything, but never the setup class of ERPL_REV.
+    Diagnosis bare;
+    bare.have_uvx = bare.adt_reachable = true;
+    const Plan all = MakePlan(bare, SecondOptions());
+    CHECK(all.deploy_objects);
+    CHECK(all.run_mkfm);
+    CHECK(all.create_destination);
+    CHECK_FALSE(all.run_setup_class);
+}
+
+TEST_CASE("plain setup gives older ABAP the objects first and then asks it", "[setup][destination]") {
+    // Working or not, and also when the probe failed: nothing but the objects.
+    for (const std::string answer : {"resp=[PONG from erpl-rev: hi]\n",
+                                     "msg=[partner not reached]\n", "HTTP 500 Internal Error\n"}) {
+        INFO(answer);
+        Options o = DefaultOptions();
+        for (const bool given : {false, true}) {
+            o.program_set = given;
+            const Plan p = MakePlan(Seen(answer, "ERPL_REV"), o);
+            CHECK(p.deploy_objects);
+            CHECK(p.ask_again);
+            CHECK_FALSE(p.create_function_group);
+            CHECK_FALSE(p.run_mkfm);
+            CHECK_FALSE(p.run_setup_class);
+            CHECK_FALSE(p.nothing_to_do);
+        }
+    }
+    const Plan now = MakePlan(Seen(Probe(ServerLine("ERPL_REV"), 1), "ERPL_REV"), DefaultOptions());
+    CHECK(now.nothing_to_do);
+    CHECK_FALSE(now.ask_again);
+}
+
+TEST_CASE("plain setup changes an existing ERPL_REV only when asked", "[setup][destination]") {
+    auto plan = [](const std::string &lines, int count, int functions, const Options &o) {
+        return MakePlan(Seen(Probe(lines, count, functions), "ERPL_REV"), o);
+    };
+    // There, in registration mode, but silent: no setup class. MKFM only when
+    // no other server is there, or modules are missing.
+    const auto silent = ServerLine("ERPL_REV", 2);
+    const auto two = silent + ServerLine("ERPL_REV_QA");
+    CHECK_FALSE(plan(silent, 1, 10, DefaultOptions()).run_setup_class);
+    CHECK(plan(silent, 1, 10, DefaultOptions()).run_mkfm);
+    CHECK_FALSE(plan(two, 2, 10, DefaultOptions()).run_setup_class);
+    CHECK_FALSE(plan(two, 2, 10, DefaultOptions()).run_mkfm);
+    CHECK(plan(two, 2, 9, DefaultOptions()).run_mkfm);
+    // Not there: the setup class creates it.
+    CHECK(plan(ServerLine("ERPL_REV_QA"), 1, 10, DefaultOptions()).run_setup_class);
+    // Given values are written, whether the server answers or not.
+    for (const auto &lines : {silent, ServerLine("ERPL_REV")}) {
+        Options o = DefaultOptions();
+        o.gwserv_set = true;
+        const Plan p = plan(lines, 1, 10, o);
+        CHECK(p.refresh_setup_class);
+        CHECK(p.run_setup_class);
+    }
+    // Everything answers but modules are missing.
+    const Plan some = plan(ServerLine("ERPL_REV"), 1, 9, DefaultOptions());
+    CHECK(some.create_function_group);
+    CHECK(some.run_mkfm);
+    CHECK_FALSE(some.run_setup_class);
+    // Other values than the resolved ones are shown, not changed.
+    const Plan other = plan(ServerLine("ERPL_REV", 0, "", false, "MINE", "sapgw42"), 1, 10,
+                            DefaultOptions());
+    CHECK(other.nothing_to_do);
+    CHECK(HasStepContaining(other, "program id MINE, gateway service sapgw42"));
+    CHECK(HasStepContaining(other, "only with --program-id or --gwserv"));
+    CHECK_FALSE(HasStepContaining(plan(ServerLine("ERPL_REV"), 1, 10, DefaultOptions()),
+                                  "only with --program-id"));
+}
+
+TEST_CASE("the handout of a second server keeps the other lines", "[setup][destination]") {
+    const Diagnosis d = Seen(Probe(ServerLine("ERPL_REV") + ServerLine("ERPL_REV_QA"), 2),
+                             "ERPL_REV_QA");
+    const std::string h = RenderBasisHandout(d, SecondOptions(), "ingest01.corp");
+    CHECK_THAT(h, ContainsSubstring("P TP=ERPL_REV_QA HOST=ingest01.corp") &&
+                      ContainsSubstring("`ERPL_REV_QA`") &&
+                      ContainsSubstring("lines of the other servers stay") &&
+                      ContainsSubstring("`ERPL_REV` (destination ERPL_REV)") &&
+                      ContainsSubstring("before `D TP=*`"));
+    CHECK(HandoutName("ERPL_REV_QA") == "erpl-rev-basis-handout-ERPL_REV_QA.md");
+    CHECK(HandoutName("ERPL_REV") == "erpl-rev-basis-handout.md");
+}
+
+TEST_CASE("the class that creates one destination", "[setup][destination]") {
+    const std::string s = erpl_rev::abapgen::RenderDestination("ERPL_REV_QA", "ERPL_REV_QA",
+                                                               "sapgw42", "0123456789");
+    CHECK_THAT(s, ContainsSubstring("CLASS ZCL_ERPL_REV_CLI_E0123456789 DEFINITION") &&
+                      ContainsSubstring("destination = 'ERPL_REV_QA' action = 'I'") &&
+                      ContainsSubstring("program = 'ERPL_REV_QA' gwservice = 'sapgw42'") &&
+                      ContainsSubstring("setup subrc="));
+    CHECK(s.find("'ERPL_REV'") == std::string::npos);
+}
+
+TEST_CASE("the probe compares the name for ERPL_REV too", "[setup][destination]") {
+    CHECK_FALSE(Seen(Probe(ServerLine("ERPL_REV", 0, "ERPL_REV_QA"), 1), "ERPL_REV").destination_ok);
+    CHECK(Seen(Probe(ServerLine("ERPL_REV", 0, "-"), 1), "ERPL_REV").destination_ok);
+    // An older probe lists nothing: the answer is all there is.
+    CHECK(Seen("resp=[PONG from erpl-rev: hi]\n", "ERPL_REV").destination_ok);
+}
+
+TEST_CASE("a program id that another destination has is refused", "[setup][destination]") {
+    const auto two = Probe(ServerLine("ERPL_REV") + ServerLine("ERPL_REV_QA"), 2);
+    Options o = DefaultOptions();
+    o.program_id = "ERPL_REV_QA";
+    o.program_set = true;
+    CHECK_THAT(MakePlan(Seen(two, "ERPL_REV"), o).blocked, ContainsSubstring("ERPL_REV_QA"));
+
+    Options second = SecondOptions();
+    second.destination = "ERPL_REV_T2";
+    second.program_id = "MINE";
+    second.program_set = true;
+    const auto mine = Probe(ServerLine("ERPL_REV", 0, "", false, "MINE"), 1);
+    CHECK_THAT(MakePlan(Seen(mine, "ERPL_REV_T2"), second).blocked,
+               ContainsSubstring("destination ERPL_REV "));
+    // Without --program-id nothing changes for what is there already.
+    CHECK(MakePlan(Seen(two, "ERPL_REV"), DefaultOptions()).blocked.empty());
+}
+
+// ERPL_REV_PROGRAM_ID or the config file give the value: program_set stays false.
+TEST_CASE("a taken program id is refused wherever it comes from", "[setup][destination]") {
+    const auto two = Probe(ServerLine("ERPL_REV") + ServerLine("ERPL_REV_QA"), 2);
+    Options o = DefaultOptions();
+    o.program_id = "ERPL_REV_QA";
+    o.gwserv_set = true;   // rewrites ERPL_REV
+    CHECK_THAT(MakePlan(Seen(two, "ERPL_REV"), o).blocked, ContainsSubstring("ERPL_REV_QA"));
+    o.gwserv_set = false;  // creates ERPL_REV
+    const auto other = Probe(ServerLine("ERPL_REV_QA"), 1);
+    CHECK_THAT(MakePlan(Seen(other, "ERPL_REV"), o).blocked, ContainsSubstring("ERPL_REV_QA"));
+    // Nothing is written: an ERPL_REV that is there stays, and nothing stops.
+    CHECK(MakePlan(Seen(two, "ERPL_REV"), o).blocked.empty());
 }

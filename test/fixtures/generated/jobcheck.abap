@@ -1,0 +1,15 @@
+
+CLASS ZCL_ERPL_REV_CLI_Q0123456789 DEFINITION PUBLIC FINAL CREATE PUBLIC.
+  PUBLIC SECTION.
+    INTERFACES if_oo_adt_classrun.
+ENDCLASS.
+
+CLASS ZCL_ERPL_REV_CLI_Q0123456789 IMPLEMENTATION.
+  METHOD if_oo_adt_classrun~main.
+    CONSTANTS lc_n TYPE string VALUE `0123456789`.
+    DATA lv_n TYPE i.
+    SELECT COUNT(*) INTO lv_n FROM tbtco
+      WHERE jobname = 'ERPL_REV_DELTA' AND status IN ('S','R','Y','P').
+    out->write( |ERPL-CLI/{ lc_n } jobs={ lv_n }| ).
+  ENDMETHOD.
+ENDCLASS.

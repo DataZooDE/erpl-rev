@@ -26,6 +26,8 @@ struct Options : cli::ConnOptions {
     std::string db_path;
     std::string quack_url;
     std::string quack_token;
+    // Which server, by name. Empty until UseServer has asked it.
+    std::string destination;
 
     render::Format format = render::Format::Table;
     bool format_set = false;
@@ -49,6 +51,15 @@ bool ParseOption(const std::string &key, const std::function<std::string()> &tak
                  Options &o);
 
 void PrintHelp();
+
+// Which erpl-rev server this command works with: --destination, else
+// ERPL_REV_DESTINATION, else what the server says, else ERPL_REV. Fills
+// o.destination and returns 0, or says why not and returns the exit code.
+int UseServer(Options &o);
+
+// The start of a `sql` command printed for the person to type next: it always
+// names the server, so that a variable in that shell cannot pick another one.
+std::string SqlCommand(const Options &o);
 
 // Exit codes: 0 verified success, 1 verified failure, 2 misuse, 3 unknown.
 // Build the JSON a queued command carries. Exposed for tests: these values are

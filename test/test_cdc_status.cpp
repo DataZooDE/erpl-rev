@@ -158,3 +158,63 @@ TEST_CASE("cdc_status: AnyDB refuses to probe, as it refuses to plan", "[cdcstat
     CHECK_THROWS(d.ProbeTablesSql());
     CHECK_THROWS(d.Plan({}));
 }
+
+TEST_CASE("cdc: a list with several names is read completely", "[cdc][status]") {
+    const std::string p = R"({"tables":["ZCDC_A_LOG","ZCDC_B_LOG"],"sequences":[],)"
+                          R"("triggers":["ZCDC_A_D","ZCDC_A_I","ZCDC_A_U"],"log_table":"x"})";
+    CHECK(erpl_rev::cdc::NameList(p, "tables") ==
+          std::vector<std::string>{"ZCDC_A_LOG", "ZCDC_B_LOG"});
+    CHECK(erpl_rev::cdc::NameList(p, "triggers").size() == 3);
+    CHECK(erpl_rev::cdc::NameList(p, "sequences").empty());
+    CHECK(erpl_rev::cdc::NameList(p, "disabled_triggers").empty());
+}
+
+TEST_CASE("cdc: every server has its own trigger names", "[cdc][destination]") {
+    using erpl_rev::cdc::BelongsTo;
+    erpl_rev::HanaDialect d;
+    std::vector<erpl_rev::CdcPlan> plans;
+    for (const std::string server : {"ERPL_REV", "ERPL_REV_QA", "ERPL_REV_QA_X"}) {
+        erpl_rev::CdcSpec spec;
+        spec.source = "/BIC/AZSALES00";
+        spec.keys = {"MANDT"};
+        erpl_rev::NameCdcObjects(server, spec);
+        plans.push_back(d.Plan(spec));
+        CHECK(BelongsTo(server, plans.back().log_table));
+    }
+    CHECK(plans[0].log_table == "ZCDC__BIC_AZSALES00_LOG");
+    CHECK(plans[1].log_table == "ZCD_ERPL_REV_QA___BIC_AZSALES00_LOG");
+    CHECK(plans[1].seq_name == "ZCD_ERPL_REV_QA___BIC_AZSALES00_SEQ");
+    CHECK_FALSE(BelongsTo("ERPL_REV_QA", plans[0].log_table));
+    CHECK_FALSE(BelongsTo("ERPL_REV", plans[1].log_table));
+    CHECK_FALSE(BelongsTo("ERPL_REV_QA", plans[2].log_table));
+    CHECK(BelongsTo("ERPL_REV_QA", ""));   // nothing registered yet
+
+    // Each probe sees its own objects only.
+    CHECK(d.ProbeTablesSql() == d.ProbeTablesSql("ERPL_REV"));
+    CHECK(d.ProbeTablesSql("ERPL_REV").find("'ZCDC/_%'") != std::string::npos);
+    for (const auto &sql : {d.ProbeTablesSql("ERPL_REV_QA"), d.ProbeSequencesSql("ERPL_REV_QA"),
+                            d.ProbeTriggersSql("ERPL_REV_QA")}) {
+        CHECK(sql.find("'ZCD/_ERPL/_REV/_QA/_/_%' ESCAPE '/'") != std::string::npos);
+        CHECK(sql.find("CURRENT_SCHEMA") != std::string::npos);
+    }
+}
+
+TEST_CASE("cdc: the advice for a copied database names server and mode", "[cdc][destination]") {
+    using erpl_rev::cdc::ForeignTriggers;
+    const std::string cmd = "erpl-rev cdc provision --target cdc_wm --mode ";
+    auto ends = [](const std::string &s, const std::string &end) {
+        return s.size() >= end.size() && s.compare(s.size() - end.size(), end.size(), end) == 0;
+    };
+    const std::string qa = "ERPL_REV_QA", other = "ZCDC_SFLIGHT_LOG";
+    CHECK(ForeignTriggers(qa, "cdc_wm", "ZCD_ERPL_REV_QA__SFLIGHT_LOG", "KEYS_IUD").empty());
+    const auto text = ForeignTriggers(qa, "cdc_wm", other, "KEYS_IUD");
+    CHECK(text.find("another server") != std::string::npos);
+    CHECK(ends(text, cmd + "KEYS_IUD --destination ERPL_REV_QA"));
+    // Without --mode, provision would set up DELETE_ONLY.
+    CHECK(ends(ForeignTriggers(qa, "cdc_wm", other, ""), cmd + "DELETE_ONLY --destination ERPL_REV_QA"));
+    // The command line knows only the new spelling.
+    CHECK(ends(ForeignTriggers(qa, "cdc_wm", other, "FULL_IUD"),
+               cmd + "IMAGE_IUD --destination ERPL_REV_QA"));
+    CHECK(ends(ForeignTriggers("ERPL_REV", "cdc_wm", "ZCD_ERPL_REV_QA__SFLIGHT_LOG", "IMAGE_IUD"),
+               cmd + "IMAGE_IUD --destination ERPL_REV"));
+}

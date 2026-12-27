@@ -13,6 +13,11 @@ namespace erpl_rev {
 // replication targets; empty => env ERPL_REV_DUCKDB_INIT.
 void InstallHandlers(const std::string &db_path = "", const std::string &init_sql = "");
 
+// Who this server is: told in the answer to STFC_CONNECTION and in the view
+// erpl_rev_server. Call after InstallHandlers and before registering.
+void SetServerIdentity(const std::string &destination, const std::string &program_id,
+                       int registrations);
+
 // Release the shared DuckDbBridge (closes DuckDB and any attached catalogs).
 // Call once during shutdown, AFTER the RFC server is stopped so no handler can
 // touch the bridge — this runs the DuckDB/extension teardown while the runtime

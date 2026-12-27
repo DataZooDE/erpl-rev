@@ -47,7 +47,8 @@ Everything is driven by environment variables (CLI flags override them):
 |---------|---------|---------|
 | `ERPL_REV_GWHOST` | `localhost` | SAP gateway host |
 | `ERPL_REV_GWSERV` | `3300` | SAP gateway service (e.g. `sapgw00`) |
-| `ERPL_REV_PROGRAM_ID` | `ERPL_REV` | registered program id (must match `reginfo`) |
+| `ERPL_REV_DESTINATION` | `ERPL_REV` | name of this server; a second one at the same SAP system needs its own |
+| `ERPL_REV_PROGRAM_ID` | the destination | registered program id (must match `reginfo`) |
 | `ERPL_REV_REG_COUNT` | `5` | parallel gateway registrations |
 | `ERPL_REV_DB_PATH` | `/data/erpl-rev.duckdb` | DuckDB file (set `:memory:` for throwaway) |
 | `ERPL_REV_NO_QUACK` / `ERPL_REV_QUACK_LISTEN` / `ERPL_REV_QUACK_TOKEN` | **on**, `quack:localhost`, random | DuckDB network server. It is on by default and bound to loopback; `ERPL_REV_NO_QUACK=1` disables it. `sql` and `sync ls\|show` use it to read the live database. |

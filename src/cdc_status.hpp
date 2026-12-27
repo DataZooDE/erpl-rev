@@ -36,6 +36,10 @@ struct StatusResult {
     std::vector<std::string> missing;
 };
 
+// The quoted names of the list `key` in the flat JSON object that ABAP sends
+// with CDC_STATUS and CDC_REPAIR. A missing key is an empty list.
+std::vector<std::string> NameList(const std::string &json, const std::string &key);
+
 StatusResult Derive(const Expected &want, const Probe &have, bool deactivated);
 
 // Only the missing objects. Re-running the whole provision DDL would recreate

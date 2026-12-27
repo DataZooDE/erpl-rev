@@ -7,6 +7,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <fstream>
+#include <sstream>
+
 #include "abap_codegen.hpp"
 #include "abap_skeletons.hpp"
 #include "adt.hpp"
@@ -266,4 +269,74 @@ TEST_CASE("TempClassrun hint names the missing user instead of leaving it blank"
     normal.user = "DEVELOPER";
     erpl_rev::abapgen::TempClassrun ok(normal, "C", "abc123", false);
     CHECK_THAT(ok.DeleteHint(), ContainsSubstring("--user DEVELOPER"));
+}
+
+namespace {
+
+// The programs for the one server everybody has today. The stored texts were
+// written by the code of v2026.12.26.1: one server, nothing may change.
+std::vector<std::pair<std::string, std::string>> GeneratedPrograms() {
+    ReplicateParams p;
+    p.table = "T006";
+    p.target = "t006";
+    SyncState s;
+    s.target = "t006";
+    s.method = "SNAPSHOT";
+    s.source_from = "T006";
+    s.keys = "MANDT,MSEHI";
+    return {{"replicate", RenderReplicate(p, "0123456789")},
+            {"register", RenderSyncRegister(s, "0123456789")},
+            {"run", RenderSyncRun("t006", "0123456789")},
+            {"schedule", RenderSchedule(5, false, "0123456789")},
+            {"jobcheck", RenderJobCheck("0123456789")}};
+}
+
+std::string Stored(const std::string &name) {
+    // As text: git gives the files Windows line ends on Windows.
+    std::ifstream in(std::string(ERPL_REV_TEST_FIXTURE_DIR) + "/generated/" + name + ".abap");
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+} // namespace
+
+TEST_CASE("one server: the generated ABAP is the text of before", "[abapgen][destination]") {
+    for (const auto &[name, text] : GeneratedPrograms()) {
+        INFO(name);
+        CHECK(text == Stored(name));
+    }
+}
+
+TEST_CASE("another server: every generated program names it", "[abapgen][destination]") {
+    ReplicateParams p;
+    p.table = "T006";
+    p.target = "t006";
+    p.destination = "ERPL_REV_QA";
+    SyncState s;
+    s.target = "t006";
+    const std::string n = "0123456789", qa = "ERPL_REV_QA";
+    // Old ABAP has no use_destination: these then do not activate, instead of
+    // quietly working for ERPL_REV.
+    const std::string take = "zcl_erpl_rev_util=>use_destination( `ERPL_REV_QA` )";
+    for (const std::string &text :
+         {RenderReplicate(p, n), RenderSyncRegister(s, n, qa), RenderSyncRun("t006", n, qa),
+          RenderSchedule(5, false, n, qa), RenderQueueDriver(qa, n)}) {
+        INFO(text);
+        CHECK_THAT(text, ContainsSubstring(take));
+        CHECK(text.find("$ERPL_") == std::string::npos);
+    }
+    CHECK_THAT(RenderReplicate(p, n), ContainsSubstring("WITH p_rfcd   = `ERPL_REV_QA`"));
+    CHECK_THAT(RenderSchedule(5, true, n, qa), ContainsSubstring("WITH p_rfcd  = `ERPL_REV_QA`"));
+    CHECK_THAT(RenderJobCheck(n, qa), ContainsSubstring("jobname = 'ERPL_REV_QA_DELTA'"));
+    CHECK_THAT(RenderQueueDriver(qa, n),
+               ContainsSubstring("CLASS ZCL_ERPL_REV_CLI_D0123456789 DEFINITION") &&
+                   ContainsSubstring("zcl_erpl_rev_clidrv=>drain( )") &&
+                   ContainsSubstring("ERPL-DRV count="));
+}
+
+TEST_CASE("another server: ABAP older than it is named as the likely reason", "[abapgen][destination]") {
+    CHECK_THAT(ActivationHint(RenderSyncRun("t006", "0123456789", "ERPL_REV_QA")),
+               ContainsSubstring("older and know only ERPL_REV. Upgrade them first"));
+    CHECK(ActivationHint(RenderSyncRun("t006", "0123456789")).empty());
 }

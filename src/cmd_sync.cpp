@@ -186,18 +186,23 @@ std::string UnknownFlag(const std::vector<std::string> &args, const std::string 
 
 namespace {
 
+// --dry-run and --print-abap show and change nothing.
+bool Preview(const Options &o) { return o.dry_run || o.print_abap; }
+
 // Ask before changing anything, exactly as setup does. --non-interactive means
 // "do not prompt me", never "yes".
 int ConsentGate(const Options &o, const std::string &what) {
-    if (o.assume_yes) return 0;
+    if (o.assume_yes || Preview(o)) return 0;
+    // Also for ERPL_REV: the person may have meant another server.
+    const std::string at = " (server " + o.destination + ")";
     if (cli::IsTty() && !o.non_interactive) {
-        if (cli::Confirm(what + "?", false)) return 0;
+        if (cli::Confirm(what + at + "?", false)) return 0;
         std::printf("Aborted; nothing was changed.\n");
         return 1;
     }
-    std::printf("Refusing to %s without confirmation: there is no terminal to ask\n"
+    std::printf("Refusing to %s%s without confirmation: there is no terminal to ask\n"
                 "on. Re-run with --yes if that is what you meant, or with --dry-run\n"
-                "to see what would happen.\n", what.c_str());
+                "to see what would happen.\n", what.c_str(), at.c_str());
     return 2;
 }
 
@@ -212,7 +217,7 @@ int ConsentGate(const Options &o, const std::string &what) {
 long long QueueCommand(Options &o, const std::string &verb, const std::string &params_json,
                        std::string &why) {
     try {
-        const auto ep = dbc::Detect(o.db_path, o.quack_url, o.quack_token);
+        const auto ep = dbc::Detect(o.db_path, o.quack_url, o.quack_token, o.destination);
         auto db = dbc::Db::Open(ep);
         const QueryResult r = db.Query(
             "INSERT INTO _erpl_rev_cli_cmd (cmd_id, verb, params) VALUES "
@@ -231,7 +236,7 @@ long long QueueCommand(Options &o, const std::string &verb, const std::string &p
 bool CommandResult(Options &o, long long id, std::string &status,
                    std::string &result, std::string &error) {
     try {
-        const auto ep = dbc::Detect(o.db_path, o.quack_url, o.quack_token);
+        const auto ep = dbc::Detect(o.db_path, o.quack_url, o.quack_token, o.destination);
         auto db = dbc::Db::Open(ep);
         const QueryResult r = db.Query(
             "SELECT status, coalesce(result,'') AS result, coalesce(error,'') AS error "
@@ -318,11 +323,36 @@ bool DriverAvailable(const Options &o) {
     return cached == 1;
 }
 
+// ZCL_ERPL_REV_CLIDRV takes no parameter, so for another server than ERPL_REV a
+// temporary class names it and drains its queue. That needs S_DEVELOP.
+adt::Result RunDriver(const Options &o) {
+    if (o.destination.empty() || o.destination == cli::kDefaultDestination)
+        return adt::RunClass(cli::ToAdtConn(o), "ZCL_ERPL_REV_CLIDRV");
+    const std::string nonce = abapgen::MakeNonce();
+    abapgen::TempClassrun cls(cli::ToAdtConn(o), "D", nonce, o.keep_generated);
+    adt::Result r;
+    std::string err = cls.Deploy(abapgen::RenderQueueDriver(o.destination, nonce));
+    if (err.empty()) err = cls.Run(r.output);
+    if (!err.empty()) {
+        r.exit_code = 1;
+        r.output = err;
+    } else {
+        r.exit_code = 0;
+    }
+    return r;
+}
+
 // Queue a command, then get it executed: ask the driver to run now if we may,
 // otherwise leave it for the periodic heartbeat. Reports which happened,
 // because "queued, the job will pick it up within a minute" is a different
 // answer from "done" and should not be dressed up as one.
 int RunViaDriver(Options &o, const std::string &verb, const std::string &params) {
+    // Here for every verb that has no preview of its own.
+    if (Preview(o)) {
+        std::printf("Would queue the command %s %s for server %s. Nothing was changed.\n",
+                    verb.c_str(), params.c_str(), o.destination.c_str());
+        return 0;
+    }
     std::string why;
     const long long id = QueueCommand(o, verb, params, why);
     if (id == 0) {
@@ -333,19 +363,27 @@ int RunViaDriver(Options &o, const std::string &verb, const std::string &params)
     if (o.queue_only) {
         // Deliberately no SAP call: this is the path for a caller with no SAP
         // authorisation at all.
-        std::printf("Queued as command %lld. The periodic ERPL_REV_DELTA job will run it.\n"
-                    "  erpl-rev sql \"SELECT status, result, error FROM _erpl_rev_cli_cmd "
-                    "WHERE cmd_id = %lld\"\n", id, id);
+        std::printf("Queued as command %lld. The periodic %s job will run it.\n"
+                    "  %s \"SELECT status, result, error FROM _erpl_rev_cli_cmd "
+                    "WHERE cmd_id = %lld\"\n",
+                    id, cli::JobName(o.destination, "DELTA").c_str(), SqlCommand(o).c_str(), id);
         return 3;   // queued; the outcome is not known yet
     }
 
-    auto r = adt::RunClass(cli::ToAdtConn(o), "ZCL_ERPL_REV_CLIDRV");
+    auto r = RunDriver(o);
     if (!r.ok()) {
+        // Never cut off: the advice must stand beside what SAP said.
+        std::string needs;
+        if (!o.destination.empty() && o.destination != cli::kDefaultDestination)
+            needs = "  " + o.destination +
+                    " needs the ABAP objects of this version and a user with S_DEVELOP.\n";
         std::printf("Queued as command %lld. Could not run the driver directly\n"
                     "  (%s),\n"
-                    "  so the periodic ERPL_REV_DELTA job will pick it up. Watch it with:\n"
-                    "    erpl-rev sql \"SELECT * FROM _erpl_rev_cli_cmd WHERE cmd_id = %lld\"\n",
-                    id, r.output.substr(0, 120).c_str(), id);
+                    "%s"
+                    "  so the periodic %s job will pick it up. Watch it with:\n"
+                    "    %s \"SELECT * FROM _erpl_rev_cli_cmd WHERE cmd_id = %lld\"\n",
+                    id, r.output.substr(0, 300).c_str(), needs.c_str(),
+                    cli::JobName(o.destination, "DELTA").c_str(), SqlCommand(o).c_str(), id);
         return 3;   // queued, outcome not yet known
     }
 
@@ -360,8 +398,8 @@ int RunViaDriver(Options &o, const std::string &verb, const std::string &params)
     const std::string &status = st.status, &result = st.result, &error = st.error;
     if (status == "RUNNING") {
         std::printf("Command %lld is still being executed by another driver. Watch it with:\n"
-                    "    erpl-rev sql \"SELECT * FROM _erpl_rev_cli_cmd WHERE cmd_id = %lld\"\n",
-                    id, id);
+                    "    %s \"SELECT * FROM _erpl_rev_cli_cmd WHERE cmd_id = %lld\"\n",
+                    id, SqlCommand(o).c_str(), id);
         return 3;   // outcome not yet known
     }
     if (status != "DONE") {
@@ -396,7 +434,7 @@ bool AwaitCommand(const std::function<bool(CommandState &)> &read, CommandState 
 // ---------------------------------------------------------------------------
 
 static int SyncList(Options &o) {
-    const auto ep = dbc::Detect(o.db_path, o.quack_url, o.quack_token);
+    const auto ep = dbc::Detect(o.db_path, o.quack_url, o.quack_token, o.destination);
     if (!o.quiet) std::fprintf(stderr, "erpl-rev: %s\n", ep.why.c_str());
     auto db = dbc::Db::Open(ep);
     // `due` mirrors zcl_erpl_rev_delta=>due: micro:<s> -> s seconds, hourly ->
@@ -420,7 +458,7 @@ static int SyncList(Options &o) {
 }
 
 static int SyncShow(Options &o, const std::string &target) {
-    const auto ep = dbc::Detect(o.db_path, o.quack_url, o.quack_token);
+    const auto ep = dbc::Detect(o.db_path, o.quack_url, o.quack_token, o.destination);
     if (!o.quiet) std::fprintf(stderr, "erpl-rev: %s\n", ep.why.c_str());
     auto db = dbc::Db::Open(ep);
     const QueryResult s = db.Query(
@@ -545,7 +583,7 @@ static int SyncCreate(Options &o, const std::string &target) {
         return RunViaDriver(o, "sync_register", j);
     }
     const std::string nonce = abapgen::MakeNonce();
-    const std::string src = abapgen::RenderSyncRegister(st, nonce);
+    const std::string src = abapgen::RenderSyncRegister(st, nonce, o.destination);
     if (o.print_abap) { std::fputs(src.c_str(), stdout); return 0; }
     if (o.dry_run) {
         // Configuration syntax only: whether the SAP source exists is proven
@@ -595,7 +633,7 @@ static int SyncRun(Options &o, const std::string &target) {
                             BuildParams({{"target", target}, {"load_type", load_type}}));
     }
     const std::string nonce = abapgen::MakeNonce();
-    const std::string src = abapgen::RenderSyncRun(target, nonce);
+    const std::string src = abapgen::RenderSyncRun(target, nonce, o.destination);
     if (o.print_abap) { std::fputs(src.c_str(), stdout); return 0; }
     if (o.dry_run) {
         std::printf("Would run %s.\n",
@@ -631,6 +669,7 @@ static int SyncSchedule(Options &o) {
         return 2;
     }
     const long long minutes = every.empty() ? 1 : std::atoll(every.c_str());
+    const std::string job = cli::JobName(o.destination, "DELTA");
 
     if (!o.print_abap && !o.dry_run && (o.queue_only || DriverAvailable(o))) {
         if (const int rc = ConsentGate(o, std::string(remove ? "Remove" : "Install") +
@@ -641,11 +680,11 @@ static int SyncSchedule(Options &o) {
         return RunViaDriver(o, "schedule", j);
     }
     const std::string nonce = abapgen::MakeNonce();
-    const std::string src = abapgen::RenderSchedule(minutes, remove, nonce);
+    const std::string src = abapgen::RenderSchedule(minutes, remove, nonce, o.destination);
     if (o.print_abap) { std::fputs(src.c_str(), stdout); return 0; }
     if (o.dry_run) {
-        std::printf("Would %s the periodic job ERPL_REV_DELTA%s.\n",
-                    remove ? "remove" : "install",
+        std::printf("Would %s the periodic job %s%s.\n",
+                    remove ? "remove" : "install", job.c_str(),
                     remove ? "" : (" every " + std::to_string(minutes) + " min").c_str());
         return 0;
     }
@@ -670,21 +709,21 @@ static int SyncSchedule(Options &o) {
 
     const std::string qn = abapgen::MakeNonce();
     std::string qout;
-    if (const int rc = RunGenerated(o, "Q", abapgen::RenderJobCheck(qn), qn, qout))
+    if (const int rc = RunGenerated(o, "Q", abapgen::RenderJobCheck(qn, o.destination), qn, qout))
         return rc;
     const long long jobs = std::atoll(abapgen::ResultField(qout, qn, "jobs").c_str());
 
     if (remove && jobs == 0) { std::printf("Periodic job removed.\n"); return 0; }
     if (!remove && jobs >= 1) {
-        std::printf("Periodic job ERPL_REV_DELTA is scheduled (every %lld min).\n", minutes);
+        std::printf("Periodic job %s is scheduled (every %lld min).\n", job.c_str(), minutes);
         return 0;
     }
     std::fprintf(stderr,
         "erpl-rev sync schedule: the job was submitted but SAP still reports %lld\n"
-        "  periodic ERPL_REV_DELTA job(s) — the scheduling step did not take effect.\n"
+        "  periodic %s job(s) — the scheduling step did not take effect.\n"
         "  Check SM37 for an aborted ERPLCLI_* job, or do it from the GUI:\n"
         "  SE38 -> Z_ERPL_REV_DELTA -> %s.\n",
-        jobs, remove ? "p_unsch" : "p_sched + p_min");
+        jobs, job.c_str(), remove ? "p_unsch" : "p_sched + p_min");
     return 1;
 }
 
@@ -709,6 +748,7 @@ int RunSync(Options o) {
     // Before anything that prompts or contacts SAP: a typo'd flag should cost
     // the user an error message, not a password prompt and a wrong job.
     if (const int rc = RefuseUnknownFlags(o, "sync " + sub)) return rc;
+    if (const int rc = UseServer(o)) return rc;
 
     const auto cfg = cli::ReadConfig();
     // --queue-only never contacts SAP, so it must not prompt for a password to
@@ -836,6 +876,7 @@ int SyncDrop(Options &o, const std::string &target) {
 int RunDaemon(Options o) {
     const std::string sub = o.args.empty() ? "" : o.args[0];
     if (const int rc = RefuseUnknownFlags(o, "daemon " + sub)) return rc;
+    if (const int rc = UseServer(o)) return rc;
     const auto cfg = cli::ReadConfig();
     cli::ResolveConn(o, cfg, !o.queue_only && !o.non_interactive && cli::IsTty());
 
@@ -855,6 +896,7 @@ int RunSub(Options o) {
     const std::string sub = o.args.empty() ? "" : o.args[0];
     const std::string name = o.args.size() > 1 ? o.args[1] : "";
     if (const int rc = RefuseUnknownFlags(o, "sub " + sub)) return rc;
+    if (const int rc = UseServer(o)) return rc;
     const auto cfg = cli::ReadConfig();
     cli::ResolveConn(o, cfg, !o.queue_only && !o.non_interactive && cli::IsTty());
 
@@ -881,6 +923,7 @@ int RunSub(Options o) {
 int RunMass(Options o) {
     const std::string sub = o.args.empty() ? "" : o.args[0];
     if (const int rc = RefuseUnknownFlags(o, "mass " + sub)) return rc;
+    if (const int rc = UseServer(o)) return rc;
     const auto cfg = cli::ReadConfig();
     cli::ResolveConn(o, cfg, !o.queue_only && !o.non_interactive && cli::IsTty());
 
@@ -909,6 +952,7 @@ int RunMass(Options o) {
 int RunCdc(Options o) {
     const std::string sub = o.args.empty() ? "" : o.args[0];
     if (const int rc = RefuseUnknownFlags(o, "cdc " + sub)) return rc;
+    if (const int rc = UseServer(o)) return rc;
     const auto cfg = cli::ReadConfig();
     cli::ResolveConn(o, cfg, !o.queue_only && !o.non_interactive && cli::IsTty());
 
@@ -966,6 +1010,7 @@ int RunCdc(Options o) {
 
 int RunRetain(Options o) {
     if (const int rc = RefuseUnknownFlags(o, "retain")) return rc;
+    if (const int rc = UseServer(o)) return rc;
     const auto cfg = cli::ReadConfig();
     cli::ResolveConn(o, cfg, !o.queue_only && !o.non_interactive && cli::IsTty());
 
@@ -990,11 +1035,13 @@ int RunReplicate(Options o) {
     // Before anything that prompts or contacts SAP: a typo'd flag should cost
     // the user an error message, not a password prompt and a wrong load.
     if (const int rc = RefuseUnknownFlags(o, "replicate")) return rc;
+    if (const int rc = UseServer(o)) return rc;
 
     const auto cfg = cli::ReadConfig();
     cli::ResolveConn(o, cfg, !o.queue_only && !o.non_interactive && cli::IsTty());
 
     abapgen::ReplicateParams p;
+    p.destination = o.destination;
     p.table       = Field(o, "--table");
     p.target      = Field(o, "--target");
     p.columns     = Field(o, "--columns");
@@ -1066,9 +1113,9 @@ int RunReplicate(Options o) {
         std::printf("Submitted as SAP background job %s.\n", job.c_str());
 
         if (HasFlag(o, "--detach")) {
-            std::printf("Watch it with: erpl-rev sql \"SELECT * FROM erpl_rev_run_stats "
+            std::printf("Watch it with: %s \"SELECT * FROM erpl_rev_run_stats "
                         "WHERE target = '%s' ORDER BY started_at DESC LIMIT 5\"\n",
-                        p.target.c_str());
+                        SqlCommand(o).c_str(), p.target.c_str());
             return 0;
         }
 
@@ -1076,7 +1123,7 @@ int RunReplicate(Options o) {
         // for hours, and a dropped connection must not look like a failed load.
         const std::string wait_s = Field(o, "--wait");
         const long long wait = wait_s.empty() ? 3600 : std::atoll(wait_s.c_str());
-        const auto ep = dbc::Detect(o.db_path, o.quack_url, o.quack_token);
+        const auto ep = dbc::Detect(o.db_path, o.quack_url, o.quack_token, o.destination);
         auto db = dbc::Db::Open(ep);
         const auto t0 = std::chrono::steady_clock::now();
         while (true) {
@@ -1112,9 +1159,9 @@ int RunReplicate(Options o) {
                     "\nerpl-rev: job %s has not reported completion after %llds.\n"
                     "  It may still be running -- SAP keeps working after this command\n"
                     "  gives up. Watch it with:\n"
-                    "    erpl-rev sql \"SELECT * FROM erpl_rev_run_stats ORDER BY "
+                    "    %s \"SELECT * FROM erpl_rev_run_stats ORDER BY "
                     "started_at DESC LIMIT 5\"\n",
-                    job.c_str(), wait);
+                    job.c_str(), wait, SqlCommand(o).c_str());
                 return 3;   // unknown, deliberately not 1
             }
         }

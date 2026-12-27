@@ -1,4 +1,5 @@
 #include "cdc_dialect.hpp"
+#include "cli_common.hpp"
 #include "sql_name.hpp"
 
 #include <algorithm>
@@ -169,30 +170,77 @@ CdcPlan HanaDialect::Plan(const CdcSpec &spec) const {
 
 // HANA's own catalogue views. Restricted to the ZCDC_ namespace and the current
 // schema, so the probe cannot see -- let alone report -- customer objects.
-std::string HanaDialect::ProbeTablesSql() const {
+namespace {
+
+// What the names of this server's objects start with.
+std::string CdcStem(const std::string &destination) {
+    if (destination.empty() || destination == cli::kDefaultDestination) return "ZCDC_";
+    return "ZCD_" + destination + "__";
+}
+
+// The stem as a LIKE pattern with '/' as escape.
+std::string CdcPattern(const std::string &destination) {
+    std::string out;
+    for (const char c : CdcStem(destination)) {
+        if (c == '_') out += '/';
+        out += c;
+    }
+    return out + "%";
+}
+
+}  // namespace
+
+std::string HanaDialect::ProbeTablesSql(const std::string &destination) const {
     return "SELECT TABLE_NAME FROM SYS.TABLES WHERE SCHEMA_NAME = CURRENT_SCHEMA "
-           "AND TABLE_NAME LIKE 'ZCDC/_%' ESCAPE '/'";
+           "AND TABLE_NAME LIKE '" + CdcPattern(destination) + "' ESCAPE '/'";
 }
 
-std::string HanaDialect::ProbeSequencesSql() const {
+std::string HanaDialect::ProbeSequencesSql(const std::string &destination) const {
     return "SELECT SEQUENCE_NAME FROM SYS.SEQUENCES WHERE SCHEMA_NAME = CURRENT_SCHEMA "
-           "AND SEQUENCE_NAME LIKE 'ZCDC/_%' ESCAPE '/'";
+           "AND SEQUENCE_NAME LIKE '" + CdcPattern(destination) + "' ESCAPE '/'";
 }
 
-std::string HanaDialect::ProbeTriggersSql() const {
+std::string HanaDialect::ProbeTriggersSql(const std::string &destination) const {
     // IS_VALID matters as much as existence: an invalid trigger is present in the
     // catalogue and fires nothing, which looks healthy and captures nothing.
     return "SELECT TRIGGER_NAME, IS_VALID FROM SYS.TRIGGERS WHERE SCHEMA_NAME = CURRENT_SCHEMA "
-           "AND TRIGGER_NAME LIKE 'ZCDC/_%' ESCAPE '/'";
+           "AND TRIGGER_NAME LIKE '" + CdcPattern(destination) + "' ESCAPE '/'";
 }
 
-std::string AnyDbDialect::ProbeTablesSql() const {
+void NameCdcObjects(const std::string &destination, CdcSpec &spec) {
+    const std::string name = CdcStem(destination) + Token(spec.source);
+    spec.log_table = name + "_LOG";
+    spec.seq_name = name + "_SEQ";
+    spec.trig_prefix = name;
+}
+
+namespace cdc {
+bool BelongsTo(const std::string &destination, const std::string &log_table) {
+    if (log_table.empty()) return true;
+    const std::string stem = CdcStem(destination);
+    // Another server's name can start like this one's, but not up to "__".
+    return log_table.rfind(stem, 0) == 0;
+}
+
+std::string ForeignTriggers(const std::string &destination, const std::string &target,
+                            const std::string &log_table, const std::string &mode) {
+    if (BelongsTo(destination, log_table)) return {};
+    std::string m = mode.empty() ? "DELETE_ONLY" : mode;
+    for (char &c : m) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    if (m == "FULL_IUD") m = "IMAGE_IUD";   // the command line knows the new name only
+    return "The triggers of " + target + " belong to another server. Set them up again for "
+           "this server: erpl-rev cdc provision --target " + target + " --mode " + m +
+           " --destination " + destination;
+}
+}  // namespace cdc
+
+std::string AnyDbDialect::ProbeTablesSql(const std::string &) const {
     throw std::runtime_error("CDC: only SAP HANA is supported in this release");
 }
-std::string AnyDbDialect::ProbeSequencesSql() const {
+std::string AnyDbDialect::ProbeSequencesSql(const std::string &) const {
     throw std::runtime_error("CDC: only SAP HANA is supported in this release");
 }
-std::string AnyDbDialect::ProbeTriggersSql() const {
+std::string AnyDbDialect::ProbeTriggersSql(const std::string &) const {
     throw std::runtime_error("CDC: only SAP HANA is supported in this release");
 }
 

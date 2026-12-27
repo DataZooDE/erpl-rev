@@ -17,6 +17,9 @@ registered, and the `ERPL_REV` destination plus its function modules deployed â€
 of which `erpl-rev setup` does. If the console reports it cannot reach the server,
 `erpl-rev doctor` says which half is missing.
 
+With [more than one server](server.md#a-second-server-at-the-same-sap-system) the
+field **erpl-rev server** says which one the console asks.
+
 Type one or more `;`-separated statements in the top pane and press **Execute**. The
 last statement's result set fills the grid below; an error, or a statement with no
 result set, shows as text instead.

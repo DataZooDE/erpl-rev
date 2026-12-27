@@ -86,6 +86,15 @@ sizes engine handovers (default 20000); `micro:*` cadences are refused.
 Re-running `sync create` on an existing target is create-or-update, as with
 the other methods.
 
+[Another server](server.md#a-second-server-at-the-same-sap-system) than
+`ERPL_REV` adds the rest of its name in SAP (`SALES` becomes `SALES__QA` at
+`ERPL_REV_QA`), and the whole name may have 30 characters. For that reason a new
+name with `__` is refused, and so is a name that another target of the same CDS
+view already has. A target that already holds such a name keeps it. So before you
+add `ERPL_REV_QA`, look at `erpl-rev sync ls` of `ERPL_REV`: an old target with a
+name like `SALES__QA` would share its subscription with `SALES` of the new server.
+Drop it and create it again with another name first.
+
 Column subset (`--columns`): replicate only the named stream fields — the
 target will contain exactly those columns. Key columns you omit are added
 automatically. Unknown names fail at registration with a telling error. To
@@ -281,7 +290,7 @@ single 1-minute job drives mixed cadences (a `micro:120` target every ~2 min, a
 Install/remove the job from the report (or `Z_ERPL_REV_REPLICATE`'s Delta tab):
 
 - `Z_ERPL_REV_DELTA` with **`p_sched`** + **`p_min`** → installs a periodic job
-  `ERPL_REV_DELTA` that starts now and repeats every `p_min` minutes (`1` = every
+  `ERPL_REV_DELTA` (`<destination>_DELTA` for [another server](server.md#a-second-server-at-the-same-sap-system)) that starts now and repeats every `p_min` minutes (`1` = every
   minute, `30` = every 30 min). Re-running it just re-times the job.
 - **`p_unsch`** → removes the job.
 - Programmatically: `zcl_erpl_rev_delta=>schedule( iv_minutes = 1 )` /

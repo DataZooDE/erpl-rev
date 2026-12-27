@@ -34,6 +34,16 @@ its tick count, and how long ago it last beat.
 All three go through the command queue like every other verb, so an operator
 needs no `S_DEVELOP` and no generated ABAP.
 
+## One daemon per server
+
+The reports have the field **erpl-rev server**, shown when the
+system has a destination besides `ERPL_REV`. Each server has its own jobs:
+`<destination>_DAEMON`,
+`<destination>_CYCLE` and the periodic `<destination>_DELTA`, so `ERPL_REV` keeps
+the names it always had. The periodic job finds its server in its own name. Do
+not rename it, and remove it before you delete its destination. A job left behind
+stops with an error.
+
 ## One daemon, not two
 
 Two daemons would run every target against each other. The per-target lease

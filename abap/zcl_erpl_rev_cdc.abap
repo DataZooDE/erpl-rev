@@ -86,7 +86,6 @@ CLASS zcl_erpl_rev_cdc DEFINITION PUBLIC FINAL CREATE PUBLIC.
                 it_key_cols TYPE string_table
       EXPORTING et_types    TYPE string_table.
 
-    CONSTANTS c_dest TYPE rfcdest VALUE 'ERPL_REV'.
 
     TYPES: BEGIN OF ty_plan,
              log_table     TYPE string,
@@ -145,7 +144,7 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
     DATA lv_plan TYPE string.
     DATA lv_err  TYPE string.
     DATA lv_msg  TYPE c LENGTH 255.
-    CALL FUNCTION 'Z_DUCKDB_CDC_PLAN' DESTINATION c_dest
+    CALL FUNCTION 'Z_DUCKDB_CDC_PLAN' DESTINATION zcl_erpl_rev_util=>gv_dest
       EXPORTING iv_target   = iv_target
                 iv_source   = iv_source
                 iv_keys     = iv_keys
@@ -179,7 +178,7 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
       DATA lv_plan TYPE string.
       DATA lv_perr TYPE string.
       DATA lv_msg2 TYPE c LENGTH 255.
-      CALL FUNCTION 'Z_DUCKDB_PLAN' DESTINATION c_dest
+      CALL FUNCTION 'Z_DUCKDB_PLAN' DESTINATION zcl_erpl_rev_util=>gv_dest
         EXPORTING iv_action = 'CDC_APPLY'
                   iv_target = iv_target
                   iv_params = |\{"staging":"{ iv_staging }","keys":"{ iv_keys }",| &&
@@ -206,7 +205,7 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
     ENDIF.
 
     DATA lv_msg TYPE c LENGTH 255.
-    CALL FUNCTION 'Z_DUCKDB_CDC_APPLY' DESTINATION c_dest
+    CALL FUNCTION 'Z_DUCKDB_CDC_APPLY' DESTINATION zcl_erpl_rev_util=>gv_dest
       EXPORTING iv_target  = iv_target
                 iv_staging = iv_staging
                 iv_keys    = iv_keys
@@ -280,6 +279,8 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD repair_exec.
+    rv_error = zcl_erpl_rev_util=>check_server( ).
+    IF rv_error IS NOT INITIAL. RETURN. ENDIF.
     rv_error = exec_native( iv_sql = iv_sql iv_ddl = abap_true ).
   ENDMETHOD.
 
@@ -296,6 +297,8 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD provision.
+    rv_error = zcl_erpl_rev_util=>check_server( ).
+    IF rv_error IS NOT INITIAL. RETURN. ENDIF.
     " Safety gate (ADR-0004): triggers can only go on a TRANSPARENT table. Pool/cluster
     " tables, views and activation-request (ADSO) objects are not trigger-trackable —
     " refuse with guidance to use SNAPSHOT instead, rather than failing obscurely.
@@ -329,6 +332,8 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD run.
+    rs-error = zcl_erpl_rev_util=>check_server( ).
+    IF rs-error IS NOT INITIAL. RETURN. ENDIF.
     DATA ls TYPE ty_plan.
     plan( EXPORTING iv_target = iv_target iv_action = 'CYCLE'
           IMPORTING es_plan = ls ev_error = rs-error ).
@@ -450,6 +455,8 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD teardown.
+    rv_error = zcl_erpl_rev_util=>check_server( ).
+    IF rv_error IS NOT INITIAL. RETURN. ENDIF.
     DATA ls TYPE ty_plan.
     plan( EXPORTING iv_target = iv_target iv_action = 'DISABLE'
           IMPORTING es_plan = ls ev_error = rv_error ).

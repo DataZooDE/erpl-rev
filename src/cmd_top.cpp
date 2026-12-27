@@ -241,10 +241,11 @@ Element RenderTopDocument(const tui::Snapshot &snap, int selected,
 
 
 int RunTop(Options o) {
+    if (const int rc = UseServer(o)) return rc;
     const auto cfg = cli::ReadConfig();
     dbc::Endpoint ep;
     try {
-        ep = dbc::Detect(o.db_path, o.quack_url, o.quack_token);
+        ep = dbc::Detect(o.db_path, o.quack_url, o.quack_token, o.destination);
     } catch (const std::exception &e) {
         std::fprintf(stderr, "erpl-rev top: %s\n", e.what());
         return 1;

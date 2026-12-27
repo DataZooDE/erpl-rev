@@ -1,4 +1,6 @@
 #include "embedded_server.hpp"
+#include "cli_common.hpp"
+#include "db_client.hpp"
 
 #include "logging.hpp"
 #include "rfc_handlers.hpp"
@@ -72,6 +74,17 @@ bool EmbeddedServer::Start(const EmbeddedConfig &cfg, std::string &err_out) {
         return false;
     }
 
+    std::string destination = cfg.destination;
+    std::string bad = cli::CheckDestination(destination);
+    if (bad.empty()) bad = cli::CheckProgramId(cfg.program_id, destination);
+    if (!bad.empty()) {
+        err_out = bad;
+        std::lock_guard<std::mutex> st_lk(state_mu_);
+        state_ = "error";
+        last_error_ = err_out;
+        return false;
+    }
+
     const int reg_count = std::clamp(cfg.reg_count, 1, 16);
     {
         std::lock_guard<std::mutex> st_lk(state_mu_);
@@ -99,8 +112,11 @@ bool EmbeddedServer::Start(const EmbeddedConfig &cfg, std::string &err_out) {
             rfc_version_ = ver_str;
         }
 
+        // Before anything writes: migrations, init SQL and handlers come after.
+        dbc::RefuseForeignDatabase(dbc::DatabaseOwner(cfg.db_path), destination);
         InstallHandlers(cfg.db_path, cfg.init_sql);
         handlers_installed = true;
+        SetServerIdentity(destination, cfg.program_id, reg_count);
 
         auto uprog = std2uc(cfg.program_id);
         auto ugwh = std2uc(cfg.gwhost);

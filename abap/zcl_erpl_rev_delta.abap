@@ -285,7 +285,6 @@ CLASS zcl_erpl_rev_delta DEFINITION PUBLIC FINAL CREATE PUBLIC.
                 ev_warn    TYPE abap_bool.
 
   PRIVATE SECTION.
-    CONSTANTS c_dest TYPE rfcdest VALUE 'ERPL_REV'.
 
     "! SQL string-literal escaping (single quotes doubled).
     CLASS-METHODS q IMPORTING iv TYPE csequence RETURNING VALUE(rv) TYPE string.
@@ -359,6 +358,11 @@ CLASS zcl_erpl_rev_delta DEFINITION PUBLIC FINAL CREATE PUBLIC.
     "! running graphs to stopped so they stop wedging subscriptions. Fail-closed
     "! with a telling error: an unrun GC leaves the wedge a cycle would trip on.
     CLASS-METHODS ape_gc RETURNING VALUE(rv_error) TYPE string.
+    "! The subscription name in SAP. Another server than ERPL_REV adds what
+    "! follows ERPL_REV_ in its name, so that two servers never share one.
+    CLASS-METHODS ape_sub_name
+      IMPORTING iv        TYPE csequence
+      RETURNING VALUE(rv) TYPE string.
     "! Subscription id for (cds, subscriber_process) via the subscr.reader
     "! admin graph (verified shape, erpl ape_subscriptions.cpp). '' = none:
     "! the caller creates New. Only Replication-mode subscriptions resume (a
@@ -440,6 +444,37 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
       IF is_state-subscriber_process IS INITIAL.
         rv_error = |APE registration requires subscriber_process: the named | &&
                    |SAP-side subscription the cycle resumes|.
+        RETURN.
+      ENDIF.
+      " Two targets or two servers must not resume, or erase, one subscription.
+      " Only a new name is refused: what a target already holds keeps working.
+      IF is_state-subscriber_process <> state( is_state-target )-subscriber_process.
+        DATA(lv_new) = is_state-subscriber_process.
+        " ape_sub_name puts __ before the server's part, so no other name may hold it.
+        IF lv_new CS '__'.
+          rv_error = |subscriber_process { lv_new } holds __, which | &&
+                     |separates the server's part: SALES__QA is SALES of the server ERPL_REV_QA|.
+          RETURN.
+        ENDIF.
+        DATA(ls_same) = zcl_erpl_rev_util=>query(
+          |SELECT target FROM _erpl_rev_delta_state WHERE method IN ('APE_FULL','APE_DELTA') | &&
+          |AND upper(subscriber_process)=upper('{ q( lv_new ) }') | &&
+          |AND upper(source_from)=upper('{ q( is_state-source_from ) }') | &&
+          |AND target<>'{ q( is_state-target ) }'| ).
+        IF ls_same-error IS INITIAL AND ls_same-row_count > 0.
+          TYPES: BEGIN OF ty_same, target TYPE string, END OF ty_same.
+          DATA lt_same TYPE STANDARD TABLE OF ty_same WITH EMPTY KEY.
+          /ui2/cl_json=>deserialize( EXPORTING json = ls_same-rows CHANGING data = lt_same ).
+          READ TABLE lt_same INTO DATA(ls_first) INDEX 1.
+          rv_error = |{ lv_new } is already the subscriber name of target | &&
+                     |{ ls_first-target } for { is_state-source_from }|.
+          RETURN.
+        ENDIF.
+      ENDIF.
+      IF zcl_erpl_rev_util=>gv_dest <> 'ERPL_REV' AND
+         strlen( ape_sub_name( is_state-subscriber_process ) ) > 30.
+        rv_error = |subscriber_process with the server's part, | &&
+                   |{ ape_sub_name( is_state-subscriber_process ) }, is longer than 30 characters|.
         RETURN.
       ENDIF.
       IF is_state-cadence CP 'micro:*'.
@@ -827,8 +862,12 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD run.
-    DATA(ls_state) = state( iv_target ).
     rs-target = iv_target.
+    " Before the lease: at a wrong server it and an ERROR status would be
+    " written into a foreign database.
+    rs-error = zcl_erpl_rev_util=>check_server( ).
+    IF rs-error IS NOT INITIAL. RETURN. ENDIF.
+    DATA(ls_state) = state( iv_target ).
     rs-method = ls_state-method.
     IF ls_state-target IS INITIAL.
       rs-error = |no delta registration for { iv_target }|.
@@ -1299,7 +1338,7 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     " exists (protocol §11), so a crashed scan's leftover must not block the
     " next one. The tail (timestamp) is what makes it unique, so a >30 name
     " loses its head, never its tail.
-    DATA(lv_sub) = |{ is_state-subscriber_process }_{ sy-datum }{ sy-uzeit }|.
+    DATA(lv_sub) = |{ ape_sub_name( is_state-subscriber_process ) }_{ sy-datum }{ sy-uzeit }|.
     DATA(lv_l) = strlen( lv_sub ).
     IF lv_l > 30.
       DATA(lv_off) = lv_l - 30.
@@ -1468,6 +1507,15 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     ENDTRY.
   ENDMETHOD.
 
+  METHOD ape_sub_name.
+    rv = iv.
+    IF zcl_erpl_rev_util=>gv_dest <> 'ERPL_REV'.
+      DATA(lv_dest) = CONV string( zcl_erpl_rev_util=>gv_dest ).
+      " No destination holds two underscores, so two servers never build the same name.
+      rv = |{ rv }__{ substring_after( val = lv_dest sub = `ERPL_REV_` ) }|.
+    ENDIF.
+  ENDMETHOD.
+
   METHOD ape_find_subscription.
     " The reader admin graph returns {"subscriptions":[{subscriptionID,
     " field1 (CDS), field2 (mode), description (name), ...}]} on its string
@@ -1568,12 +1616,12 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     " failure), else create it. The name travels unstated: DELTA resumes an
     " identity, FULL mints unique-per-scan names.
     DATA(lv_subid) = ape_find_subscription( iv_cds = is_state-source_from
-                                            iv_sub = is_state-subscriber_process ).
+                                            iv_sub = ape_sub_name( is_state-subscriber_process ) ).
     " A missing subscription means this cycle creates it: pre-data quiet is
     " then preparation (warn-bound), not an established drained stream (K).
     DATA(lv_created) = xsdbool( lv_subid IS INITIAL ).
     DATA(ls_g) = plan_json( iv_action = 'APE_GRAPH' iv_target = is_state-target
-                            iv_params = |\{"subscription_name":"{ is_state-subscriber_process }",| &&
+                            iv_params = |\{"subscription_name":"{ ape_sub_name( is_state-subscriber_process ) }",| &&
                                         |\{"subscription_id":"{ lv_subid }"\}| ).
     IF ls_g-error IS NOT INITIAL. rs-error = ls_g-error. RETURN. ENDIF.
     DATA(lv_graph) = ls_g-json.
@@ -1724,7 +1772,7 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     DATA lv_msg TYPE c LENGTH 255.
     CLEAR: ev_rows, ev_ins, ev_upd, ev_del, ev_error.
     ev_done = abap_false.
-    CALL FUNCTION 'Z_DUCKDB_APE_RUN' DESTINATION c_dest
+    CALL FUNCTION 'Z_DUCKDB_APE_RUN' DESTINATION zcl_erpl_rev_util=>gv_dest
       EXPORTING iv_target      = CONV string( iv_target )
                 iv_package     = iv_package
                 iv_batch_index = CONV string( iv_batch )
@@ -1895,7 +1943,7 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
   METHOD snapshot_merge.
     DATA: lv_ins TYPE string, lv_upd TYPE string, lv_del TYPE string.
     DATA lv_msg TYPE c LENGTH 255.
-    CALL FUNCTION 'Z_DUCKDB_SNAPSHOT_MERGE' DESTINATION c_dest
+    CALL FUNCTION 'Z_DUCKDB_SNAPSHOT_MERGE' DESTINATION zcl_erpl_rev_util=>gv_dest
       EXPORTING  iv_target  = CONV string( iv_target )
                  iv_staging = CONV string( iv_staging )
                  iv_keys    = iv_keys
@@ -1975,13 +2023,13 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     IF ( ls_state-method = 'APE_DELTA' OR ls_state-method = 'APE_FULL' ) AND
        ls_state-subscriber_process IS NOT INITIAL.
       DATA(lv_subid) = ape_find_subscription( iv_cds = ls_state-source_from
-                                              iv_sub = ls_state-subscriber_process ).
+                                              iv_sub = ape_sub_name( ls_state-subscriber_process ) ).
       IF lv_subid IS NOT INITIAL.
         " Honest report, best-effort act: confirmed only when the engine
         " raised nothing and the subscription is gone on re-lookup.
         DATA(lv_ok) = ape_erase( iv_subid = lv_subid
                                  iv_cds = ls_state-source_from
-                                 iv_sub = ls_state-subscriber_process ).
+                                 iv_sub = ape_sub_name( ls_state-subscriber_process ) ).
         lv_note = COND string( WHEN lv_ok = abap_true
                   THEN |subscription { lv_subid } erase confirmed; state dropped|
                   ELSE |subscription { lv_subid } erase unverified; state dropped| ).
@@ -2017,12 +2065,17 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD schedule.
-    CONSTANTS lc_job TYPE btcjob VALUE 'ERPL_REV_DELTA'.
+    DATA(lv_job) = zcl_erpl_rev_util=>job_name( 'DELTA' ).
+    DATA(lv_min) = COND i( WHEN iv_minutes > 0 THEN iv_minutes ELSE 1 ).
+    IF iv_remove = abap_false AND lv_min >= 1440000.
+      rv_msg = |ERROR: every { lv_min } min is too long, at most 999 days|.
+      RETURN.
+    ENDIF.
     " Remove any existing scheduled/released/ready periodic job of this name first
     " (status S=scheduled, R=released/ready, Y=ready, P=planned), so a re-schedule
     " just re-times it instead of stacking duplicates.
     SELECT jobname, jobcount FROM tbtco
-      WHERE jobname = @lc_job AND status IN ( 'S', 'R', 'Y', 'P' )
+      WHERE jobname = @lv_job AND status IN ( 'S', 'R', 'Y', 'P' )
       INTO TABLE @DATA(lt_old).
     LOOP AT lt_old INTO DATA(ls_old).
       CALL FUNCTION 'BP_JOB_DELETE'
@@ -2037,34 +2090,49 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     DATA(lv_removed) = lines( lt_old ).
 
     IF iv_remove = abap_true.
-      rv_msg = |unscheduled: removed { lv_removed } '{ lc_job }' job(s).|.
+      rv_msg = |unscheduled: removed { lv_removed } '{ lv_job }' job(s).|.
       RETURN.
     ENDIF.
 
-    DATA(lv_min) = COND i( WHEN iv_minutes > 0 THEN iv_minutes ELSE 1 ).
     DATA lv_jc TYPE btcjobcnt.
     CALL FUNCTION 'JOB_OPEN'
-      EXPORTING jobname = lc_job IMPORTING jobcount = lv_jc EXCEPTIONS OTHERS = 1.
+      EXPORTING jobname = lv_job IMPORTING jobcount = lv_jc EXCEPTIONS OTHERS = 1.
     IF sy-subrc <> 0. rv_msg = |ERROR: JOB_OPEN subrc { sy-subrc }|. RETURN. ENDIF.
 
     " The job step: report Z_ERPL_REV_DELTA with its defaults (p_once -> one tick over
     " every DUE target). JOB_SUBMIT (an FM) is used rather than `SUBMIT … VIA JOB` so
     " it also works when scheduled from a non-dialog context.
     CALL FUNCTION 'JOB_SUBMIT'
-      EXPORTING authcknam = sy-uname jobcount = lv_jc jobname = lc_job report = 'Z_ERPL_REV_DELTA'
+      EXPORTING authcknam = sy-uname jobcount = lv_jc jobname = lv_job report = 'Z_ERPL_REV_DELTA'
       EXCEPTIONS OTHERS = 1.
     IF sy-subrc <> 0. rv_msg = |ERROR: JOB_SUBMIT subrc { sy-subrc }|. RETURN. ENDIF.
 
     " Schedule it to start now and repeat every lv_min minutes (the cron). An
     " explicit start date/time + PRDMINS is the canonical way to create a PERIODIC
     " job (more reliable than STRTIMMED, which is geared to a one-off immediate run).
+    " The interval goes in as digits of a fixed length: two for minutes, two for hours,
+    " three for days. A number of type i raises CX_SY_DYN_CALL_ILLEGAL_TYPE.
+    DATA: lv_pm TYPE tbtcjob-prdmins,
+          lv_ph TYPE tbtcjob-prdhours,
+          lv_pd TYPE tbtcjob-prddays.
+    lv_pm = lv_min MOD 60.
+    lv_ph = ( lv_min DIV 60 ) MOD 24.
+    lv_pd = lv_min DIV 1440.
     CALL FUNCTION 'JOB_CLOSE'
-      EXPORTING jobcount = lv_jc jobname = lc_job
-                sdlstrtdt = sy-datum sdlstrttm = sy-uzeit prdmins = lv_min
+      EXPORTING jobcount = lv_jc jobname = lv_job
+                sdlstrtdt = sy-datum sdlstrttm = sy-uzeit
+                prdmins = lv_pm prdhours = lv_ph prddays = lv_pd
       EXCEPTIONS OTHERS = 1.
-    IF sy-subrc <> 0. rv_msg = |ERROR: JOB_CLOSE subrc { sy-subrc }|. RETURN. ENDIF.
+    IF sy-subrc <> 0.
+      rv_msg = |ERROR: JOB_CLOSE subrc { sy-subrc }|.
+      " A job without a start would stay in SM37 for ever.
+      CALL FUNCTION 'BP_JOB_DELETE'
+        EXPORTING jobcount = lv_jc jobname = lv_job forcedmode = abap_true commitmode = abap_true
+        EXCEPTIONS OTHERS = 0.
+      RETURN.
+    ENDIF.
 
-    rv_msg = |scheduled '{ lc_job }' to run every { lv_min } min| &&
+    rv_msg = |scheduled '{ lv_job }' to run every { lv_min } min| &&
              COND string( WHEN lv_removed > 0 THEN | (replaced { lv_removed } old)| ELSE `` ) &&
              |; monitor/stop in SM37.|.
   ENDMETHOD.
@@ -2085,7 +2153,7 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
 
   METHOD plan_json.
     DATA lv_msg TYPE c LENGTH 255.
-    CALL FUNCTION 'Z_DUCKDB_PLAN' DESTINATION c_dest
+    CALL FUNCTION 'Z_DUCKDB_PLAN' DESTINATION zcl_erpl_rev_util=>gv_dest
       EXPORTING iv_action = iv_action
                 iv_target = iv_target
                 iv_params = iv_params

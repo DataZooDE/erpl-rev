@@ -1,4 +1,6 @@
 #include "rfc_handlers.hpp"
+#include "cli_common.hpp"
+#include "db_client.hpp"
 #include "ape_cycle.hpp"
 #include "ape_graph.hpp"
 #include "cycle.hpp"
@@ -68,6 +70,11 @@ private:
 // so normal data operations need NO global lock and run in parallel. g_mtx guards
 // only the quack network server start/stop (extension load is not thread-safe).
 std::unique_ptr<DuckDbBridge> g_bridge;
+// Told with each ping: the name of this server and a number new with each
+// start, so that ABAP notices two servers under one program ID.
+std::string g_destination = cli::kDefaultDestination;
+std::string g_server_id = cli::NewServerId();
+int g_registrations = 5;
 std::mutex g_mtx;
 
 // Default cap on rows returned by Z_DUCKDB_QUERY. A SQL console can issue a
@@ -146,6 +153,12 @@ std::string UpperOf(std::string s) {
 // and CDC_REPAIR runs through here too: a repair that rebuilt the log table
 // without this would re-create the NVARCHAR column and make the source table
 // unwritable again, while reporting that it had fixed something.
+// A database copied from another server still names that server's triggers.
+void CheckCdcOwner(const std::string &target, const CdcState &st) {
+    const auto why = cdc::ForeignTriggers(g_destination, target, st.log_table, st.mode);
+    if (!why.empty()) throw std::runtime_error(why);
+}
+
 void DescribeIntoSpec(const std::string &target, CdcSpec &spec) {
     QueryResult tc = g_bridge->Query("SELECT * FROM " + target + " LIMIT 0");
     for (auto &c : tc.columns) {
@@ -187,6 +200,13 @@ std::string ColumnsToJson(const std::vector<QueryColumn> &cols) {
 
 extern "C" RFC_RC SAP_API ZPlanImpl(RFC_CONNECTION_HANDLE, RFC_FUNCTION_HANDLE,
                                     RFC_ERROR_INFO *);
+
+void SetServerIdentity(const std::string &destination, const std::string &program_id,
+                       int registrations) {
+    g_destination = destination;
+    g_registrations = registrations;
+    dbc::WriteServerView(*g_bridge, destination, program_id);
+}
 
 void InstallHandlers(const std::string &db_path, const std::string &init_sql) {
     g_bridge = std::make_unique<DuckDbBridge>(db_path, init_sql);   // empty path => in-memory
@@ -266,7 +286,7 @@ extern "C" RFC_RC SAP_API ZPingImpl(RFC_CONNECTION_HANDLE,
     try {
         std::string req = GetChars(funcHandle, "REQUTEXT", 255);
         SetChars(funcHandle, "ECHOTEXT", req);
-        SetChars(funcHandle, "RESPTEXT", "PONG from erpl-rev: " + req);
+        SetChars(funcHandle, "RESPTEXT", cli::PingAnswer(req, g_server_id, g_registrations, g_destination));
         log::get().Info("rfc", "STFC_CONNECTION", {{"req", req}});
         return RFC_OK;
     } catch (const std::exception &e) {
@@ -428,6 +448,7 @@ extern "C" RFC_RC SAP_API ZCdcPlanImpl(RFC_CONNECTION_HANDLE,
         std::string plat = platform.empty() ? (st.platform.empty() ? "HANA" : st.platform) : platform;
         if (src.empty() || ks.empty())
             throw std::runtime_error("CDC: source and keys required to plan " + target);
+        if (action != "PROVISION") CheckCdcOwner(target, st);
 
         CdcSpec spec;
         spec.source = src;
@@ -437,6 +458,7 @@ extern "C" RFC_RC SAP_API ZCdcPlanImpl(RFC_CONNECTION_HANDLE,
         // DuckDB target and upper-case it to the SAP/HANA column names the triggers
         // reference (replicate lower-cases on the way in).
         DescribeIntoSpec(target, spec);
+        NameCdcObjects(g_destination, spec);
         CdcPlan plan = MakeDialect(plat)->Plan(spec);
 
         if (action == "PROVISION")
@@ -934,15 +956,17 @@ extern "C" RFC_RC SAP_API ZPlanImpl(RFC_CONNECTION_HANDLE,
             DescribeIntoSpec(target, spec);
             auto dia_p = MakeDialect(cst.platform.empty() ? "HANA" : cst.platform);
             const CdcDialect &dia = *dia_p;
+            CheckCdcOwner(target, cst);
+            NameCdcObjects(g_destination, spec);
             const auto plan_ddl = dia.Plan(spec);
             std::string trigs;
             for (size_t i = 0; i < plan_ddl.trigger_names.size(); ++i) {
                 if (i) trigs += ",";
                 trigs += json::QuoteString(plan_ddl.trigger_names[i]);
             }
-            plan = "{\"tables_sql\":" + json::QuoteString(dia.ProbeTablesSql()) +
-                   ",\"sequences_sql\":" + json::QuoteString(dia.ProbeSequencesSql()) +
-                   ",\"triggers_sql\":" + json::QuoteString(dia.ProbeTriggersSql()) +
+            plan = "{\"tables_sql\":" + json::QuoteString(dia.ProbeTablesSql(g_destination)) +
+                   ",\"sequences_sql\":" + json::QuoteString(dia.ProbeSequencesSql(g_destination)) +
+                   ",\"triggers_sql\":" + json::QuoteString(dia.ProbeTriggersSql(g_destination)) +
                    ",\"log_table\":" + json::QuoteString(plan_ddl.log_table) +
                    ",\"seq_name\":" + json::QuoteString(plan_ddl.seq_name) +
                    ",\"triggers\":[" + trigs + "]}";
@@ -951,30 +975,16 @@ extern "C" RFC_RC SAP_API ZPlanImpl(RFC_CONNECTION_HANDLE,
             // DERIVED here, never a stored enum trusted on its own: a trigger
             // dropped out of band by a system copy, a transport or a DBA is
             // invisible to the registry and silently captures nothing.
-            auto names = [&](const char *key) {
-                std::vector<std::string> out;
-                const auto arr = JsonField(params, key);
-                size_t at = 0;
-                while (at < arr.size()) {
-                    const auto b = arr.find('"', at);
-                    if (b == std::string::npos) break;
-                    const auto e = arr.find('"', b + 1);
-                    if (e == std::string::npos) break;
-                    out.push_back(arr.substr(b + 1, e - b - 1));
-                    at = e + 1;
-                }
-                return out;
-            };
             cdc::Probe have;
-            have.tables = names("tables");
-            have.sequences = names("sequences");
-            have.enabled_triggers = names("enabled_triggers");
-            have.disabled_triggers = names("disabled_triggers");
+            have.tables = cdc::NameList(params, "tables");
+            have.sequences = cdc::NameList(params, "sequences");
+            have.enabled_triggers = cdc::NameList(params, "enabled_triggers");
+            have.disabled_triggers = cdc::NameList(params, "disabled_triggers");
 
             cdc::Expected want;
             want.log_table = JsonField(params, "log_table");
             want.seq_name = JsonField(params, "seq_name");
-            want.triggers = names("triggers");
+            want.triggers = cdc::NameList(params, "triggers");
 
             CdcState cs = g_bridge->CdcGet(target);
             const bool deactivated = cs.status == "DISABLED";
@@ -1008,27 +1018,15 @@ extern "C" RFC_RC SAP_API ZPlanImpl(RFC_CONNECTION_HANDLE,
             spec.mode = CdcModeOf(cst.mode.empty() ? "DELETE_ONLY" : cst.mode);
             DescribeIntoSpec(target, spec);
             auto dia_r = MakeDialect(cst.platform.empty() ? "HANA" : cst.platform);
+            CheckCdcOwner(target, cst);
+            NameCdcObjects(g_destination, spec);
             const auto full = dia_r->Plan(spec);
 
-            auto names2 = [&](const char *key) {
-                std::vector<std::string> out;
-                const auto arr = JsonField(params, key);
-                size_t at = 0;
-                while (at < arr.size()) {
-                    const auto b = arr.find('"', at);
-                    if (b == std::string::npos) break;
-                    const auto e = arr.find('"', b + 1);
-                    if (e == std::string::npos) break;
-                    out.push_back(arr.substr(b + 1, e - b - 1));
-                    at = e + 1;
-                }
-                return out;
-            };
             cdc::Probe have;
-            have.tables = names2("tables");
-            have.sequences = names2("sequences");
-            have.enabled_triggers = names2("enabled_triggers");
-            have.disabled_triggers = names2("disabled_triggers");
+            have.tables = cdc::NameList(params, "tables");
+            have.sequences = cdc::NameList(params, "sequences");
+            have.enabled_triggers = cdc::NameList(params, "enabled_triggers");
+            have.disabled_triggers = cdc::NameList(params, "disabled_triggers");
             cdc::Expected want;
             want.log_table = full.log_table;
             want.seq_name = full.seq_name;

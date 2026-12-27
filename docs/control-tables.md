@@ -125,6 +125,13 @@ Prometheus endpoint and the ABAP ALV report all read — so four surfaces cannot
 disagree about whether a target is healthy. The per-target change logs
 (`_erpl_rev_log_<target>`) are the fourth reading surface, for subscribers.
 
+## The server's name
+
+The view `erpl_rev_server(destination, program_id)` says which server last started
+on this database. Commands read it to find their server. A server with another
+name refuses to start on the database until the view is dropped. A database from
+before has no view and counts as `ERPL_REV`.
+
 ## Naming
 
 A change-log table is named from the target through a collision-safe token, because
