@@ -50,7 +50,7 @@ CLASS zcl_erpl_rev_diag IMPLEMENTATION.
       WHERE funcname LIKE 'Z/_DUCKDB/_%' ESCAPE '/' INTO @DATA(lv_modules).
     out->write( |functions count={ lv_modules }| ).
     LOOP AT lt_dest INTO DATA(ls_dest).
-      DATA(ls_srv) = zcl_erpl_rev_util=>probe_server( iv_dest = ls_dest-rfcdest iv_rounds = 4 ).
+      DATA(ls_srv) = zcl_erpl_rev_util=>probe_server( ls_dest-rfcdest ).
       out->write( |server={ ls_dest-rfcdest } rc={ ls_srv-rc } id={ ls_srv-id } | &&
                   |says={ COND string( WHEN ls_srv-says IS INITIAL THEN `-` ELSE ls_srv-says ) } | &&
                   |two={ COND string( WHEN ls_srv-two = abap_true THEN `1` ELSE `0` ) } | &&

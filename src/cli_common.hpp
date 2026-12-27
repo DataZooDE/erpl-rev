@@ -152,8 +152,9 @@ std::string JobName(const std::string &destination, const std::string &what);
 // Eight random hex characters, new with each start of a server.
 std::string NewServerId();
 
-// The answer to STFC_CONNECTION, at most 255 characters.
-std::string PingAnswer(const std::string &request, const std::string &id,
+// The answer to STFC_CONNECTION, at most 255 characters. SAP asks once more than
+// `registrations` to find a second server under the same name.
+std::string PingAnswer(const std::string &request, const std::string &id, int registrations,
                        const std::string &destination);
 
 // ---------------------------------------------------------------------------

@@ -15,7 +15,8 @@ void InstallHandlers(const std::string &db_path = "", const std::string &init_sq
 
 // Who this server is: told in the answer to STFC_CONNECTION and in the view
 // erpl_rev_server. Call after InstallHandlers and before registering.
-void SetServerIdentity(const std::string &destination, const std::string &program_id);
+void SetServerIdentity(const std::string &destination, const std::string &program_id,
+                       int registrations);
 
 // Release the shared DuckDbBridge (closes DuckDB and any attached catalogs).
 // Call once during shutdown, AFTER the RFC server is stopped so no handler can

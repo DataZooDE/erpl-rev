@@ -661,7 +661,10 @@ int main(int argc, char **argv) {
         dbc::RefuseForeignDatabase(dbc::DatabaseOwner(db_path), destination);
         InstallHandlers(db_path, init_sql);
         // program_id may be anything an operator gave; SqlLiteral quotes it.
-        SetServerIdentity(destination, program_id);
+        const std::string reg_count = Env("ERPL_REV_REG_COUNT", "5");
+        int reg_count_n = 5;
+        try { reg_count_n = (int)std::stoll(reg_count); } catch (...) {}
+        SetServerIdentity(destination, program_id, reg_count_n);
 
         // Bring the forward up BEFORE registering. Five registrations onto a
         // local port nothing forwards would come back as CM_ALLOCATE_FAILURE_RETRY
@@ -695,7 +698,6 @@ int main(int argc, char **argv) {
         // the lone connection busy and fails with CM_ALLOCATE_FAILURE_RETRY
         // ("RFC connection stuck"). REG_COUNT>1 lets the automatic server accept
         // and dispatch calls in parallel and recover registrations on its own.
-        const std::string reg_count = Env("ERPL_REV_REG_COUNT", "5");
         auto uregc = std2uc(reg_count);
         std::vector<RFC_CONNECTION_PARAMETER> params = {
             {cU("program_id"), uprog.data()},
@@ -728,8 +730,6 @@ int main(int argc, char **argv) {
                                      : std::string("direct")}});
 
         // Bounded counts/kinds only — never gateway host/service or db path.
-        int reg_count_n = 5;
-        try { reg_count_n = (int)std::stoll(reg_count); } catch (...) {}
         telemetry.serverStarted(quack_enabled, reg_count_n);
 
         // Optionally expose this same in-process DuckDB to remote DuckDB clients

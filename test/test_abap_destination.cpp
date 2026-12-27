@@ -266,3 +266,22 @@ TEST_CASE("abap: a parallel worker asks check_server too", "[destination][abap]"
     REQUIRE(asks != std::string::npos);
     CHECK_FALSE(Has(body.substr(0, asks), "IF "));
 }
+
+// SAP hands the calls to the registrations of a program ID in a ring, so one
+// server answers as many times in a row as it registered itself.
+TEST_CASE("abap: a second server under one name is always found", "[destination][abap]") {
+    const std::string util = Source("ZCL_ERPL_REV_UTIL");
+    const auto from = util.find("METHOD probe_server.");
+    REQUIRE(from != std::string::npos);
+    const std::string probe = util.substr(from, util.find("ENDMETHOD.", from) - from);
+    CHECK(probe.find("sub = `regs=`") != std::string::npos);
+    CHECK(probe.find("lv_ask = lv_regs + 1.") != std::string::npos);
+    CHECK(probe.find("WHILE lv_n < lv_ask.") != std::string::npos);
+    // SAP refuses asynchronous calls to a registered server.
+    CHECK(probe.find("STARTING NEW TASK") == std::string::npos);
+    // A load asks as often as doctor does.
+    for (const auto &a : abap::ProductionAssets()) {
+        INFO(a.name);
+        CHECK(Code(a.text).find("iv_rounds") == std::string::npos);
+    }
+}

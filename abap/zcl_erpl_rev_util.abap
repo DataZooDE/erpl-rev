@@ -27,12 +27,11 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
              two  TYPE abap_bool, " two servers under one program ID
            END OF ty_server.
 
-    "! Ping a destination: one call and two at the same time, as many as a load
-    "! opens, iv_rounds times. The gateway spreads calls over all servers that
-    "! registered one program ID, so different answers mean more than one.
+    "! Who answers at a destination, and is it one server? The gateway goes round
+    "! all registrations of a program ID, so one server answers at most as many
+    "! times in a row as it registered itself. One call more finds a second one.
     CLASS-METHODS probe_server
       IMPORTING iv_dest   TYPE rfcdest
-                iv_rounds TYPE i DEFAULT 1
       RETURNING VALUE(rs) TYPE ty_server.
 
     "! Before anything that loads or changes triggers: is the server behind
@@ -40,11 +39,7 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
     "! Returns '' or why not. A server that does not answer is left to the call
     "! that needs it.
     CLASS-METHODS check_server
-      IMPORTING iv_rounds       TYPE i DEFAULT 1
       RETURNING VALUE(rv_error) TYPE string.
-
-    "! aRFC end-of-task callback of probe_server. Not for external use.
-    CLASS-METHODS on_ping IMPORTING p_task TYPE clike.
 
     "! An erpl-rev destination besides ERPL_REV?
     CLASS-METHODS has_other_servers
@@ -443,8 +438,6 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
 
   PRIVATE SECTION.
     CLASS-DATA gv_checked   TYPE rfcdest.      " the server check_server accepted
-    CLASS-DATA gt_ping      TYPE string_table. " answers of the running probe
-    CLASS-DATA gv_ping_open TYPE i.
     TYPES: BEGIN OF ty_portion_state,
              portion_no TYPE i,
              predicate  TYPE string,
@@ -603,19 +596,21 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD probe_server.
-    DATA: lv_req  TYPE c LENGTH 255 VALUE 'hi',
-          lv_resp TYPE c LENGTH 255,
-          lv_msg  TYPE c LENGTH 255.
-    DATA lt_ids TYPE string_table.
-    DATA lv_task TYPE c LENGTH 32.
-    DATA lv_pass TYPE i.
+    DATA: lv_req   TYPE c LENGTH 255 VALUE 'hi',
+          lv_resp  TYPE c LENGTH 255,
+          lv_msg   TYPE c LENGTH 255,
+          lv_first TYPE string,
+          lv_regs  TYPE string,
+          lv_ask   TYPE i,
+          lv_n     TYPE i.
 
     " Twice when the answers differ: a server restarting in between is not two.
     DO 2 TIMES.
-      lv_pass = sy-index.
-      CLEAR lt_ids.
-      DO iv_rounds TIMES.
-        DATA(lv_round) = sy-index.
+      rs-two = abap_false.
+      lv_n   = 0.
+      lv_ask = 17.   " an older server does not say how often it registered
+      WHILE lv_n < lv_ask.
+        lv_n = lv_n + 1.
         CALL FUNCTION 'STFC_CONNECTION' DESTINATION iv_dest
           EXPORTING requtext = lv_req
           IMPORTING resptext = lv_resp
@@ -624,64 +619,34 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
                      OTHERS = 3.
         rs-rc = sy-subrc.
         IF rs-rc <> 0.
+          rs-two = abap_false.
           RETURN.
         ENDIF.
         DATA(lv_answer) = CONV string( lv_resp ).
         rs-id   = substring_before( val = substring_after( val = lv_answer sub = `[id=` ) sub = ` ` ).
         rs-says = substring_before( val = substring_after( val = lv_answer sub = `destination=` ) sub = `]` ).
-        APPEND rs-id TO lt_ids.
-
-        CLEAR: gt_ping, gv_ping_open.
-        DO 2 TIMES.
-          lv_task = |ERPING{ lv_pass }{ lv_round }{ sy-index }|.
-          CALL FUNCTION 'STFC_CONNECTION'
-            STARTING NEW TASK lv_task
-            DESTINATION iv_dest
-            CALLING on_ping ON END OF TASK
-            EXPORTING requtext = lv_req
-            EXCEPTIONS system_failure = 1 MESSAGE lv_msg
-                       communication_failure = 2 MESSAGE lv_msg
-                       resource_failure = 3
-                       OTHERS = 4.
-          IF sy-subrc = 0.
-            gv_ping_open = gv_ping_open + 1.
+        IF lv_n = 1.
+          lv_first = rs-id.
+          lv_regs = substring_before( val = substring_after( val = lv_answer sub = `regs=` ) sub = ` ` ).
+          IF lv_regs IS NOT INITIAL AND strlen( lv_regs ) <= 3 AND lv_regs CO '0123456789'.
+            lv_ask = lv_regs + 1.
           ENDIF.
-        ENDDO.
-        IF gv_ping_open > 0.
-          WAIT UNTIL gv_ping_open <= 0 UP TO 10 SECONDS.
+        ELSEIF rs-id <> lv_first.
+          rs-two = abap_true.
+          EXIT.
         ENDIF.
-        LOOP AT gt_ping INTO lv_answer.
-          APPEND substring_before( val = substring_after( val = lv_answer sub = `[id=` ) sub = ` ` ) TO lt_ids.
-        ENDLOOP.
-      ENDDO.
-      SORT lt_ids.
-      DELETE ADJACENT DUPLICATES FROM lt_ids.
-      rs-two = xsdbool( lines( lt_ids ) > 1 ).
+      ENDWHILE.
       IF rs-two = abap_false.
         EXIT.
       ENDIF.
     ENDDO.
   ENDMETHOD.
 
-  METHOD on_ping.
-    DATA: lv_resp TYPE c LENGTH 255,
-          lv_msg  TYPE c LENGTH 255.
-    RECEIVE RESULTS FROM FUNCTION 'STFC_CONNECTION'
-      IMPORTING resptext = lv_resp
-      EXCEPTIONS system_failure = 1 MESSAGE lv_msg
-                 communication_failure = 2 MESSAGE lv_msg
-                 OTHERS = 3.
-    IF sy-subrc = 0.
-      APPEND CONV string( lv_resp ) TO gt_ping.
-    ENDIF.
-    gv_ping_open = gv_ping_open - 1.
-  ENDMETHOD.
-
   METHOD check_server.
     IF gv_checked = gv_dest.
       RETURN.
     ENDIF.
-    DATA(ls) = probe_server( iv_dest = gv_dest iv_rounds = iv_rounds ).
+    DATA(ls) = probe_server( gv_dest ).
     IF ls-rc <> 0.
       RETURN.
     ENDIF.

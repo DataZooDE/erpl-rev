@@ -407,12 +407,12 @@ TEST_CASE("destination: the program id follows the name", "[cli][destination]") 
 }
 
 TEST_CASE("destination: the ping answer keeps its start and ends with the name", "[cli][destination]") {
-    CHECK(PingAnswer("hi", "1a2b3c4d", "ERPL_REV_QA") ==
-          "PONG from erpl-rev: hi [id=1a2b3c4d destination=ERPL_REV_QA]");
+    CHECK(PingAnswer("hi", "1a2b3c4d", 5, "ERPL_REV_QA") ==
+          "PONG from erpl-rev: hi [id=1a2b3c4d regs=5 destination=ERPL_REV_QA]");
     // RESPTEXT holds 255 characters: a long request is cut, the bracket stays.
-    const auto a = PingAnswer(std::string(255, 'x'), "1a2b3c4d", "ERPL_REV");
+    const auto a = PingAnswer(std::string(255, 'x'), "1a2b3c4d", 16, "ERPL_REV");
     CHECK(a.size() == 255);
-    CHECK_THAT(a, Catch::Matchers::EndsWith(" [id=1a2b3c4d destination=ERPL_REV]"));
+    CHECK_THAT(a, Catch::Matchers::EndsWith(" [id=1a2b3c4d regs=16 destination=ERPL_REV]"));
     CHECK(NewServerId().size() == 8);
     CHECK(NewServerId() != NewServerId());
 }

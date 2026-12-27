@@ -116,7 +116,7 @@ bool EmbeddedServer::Start(const EmbeddedConfig &cfg, std::string &err_out) {
         dbc::RefuseForeignDatabase(dbc::DatabaseOwner(cfg.db_path), destination);
         InstallHandlers(cfg.db_path, cfg.init_sql);
         handlers_installed = true;
-        SetServerIdentity(destination, cfg.program_id);
+        SetServerIdentity(destination, cfg.program_id, reg_count);
 
         auto uprog = std2uc(cfg.program_id);
         auto ugwh = std2uc(cfg.gwhost);

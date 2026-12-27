@@ -396,10 +396,11 @@ std::string NewServerId() {
     return buf;
 }
 
-std::string PingAnswer(const std::string &request, const std::string &id,
+std::string PingAnswer(const std::string &request, const std::string &id, int registrations,
                        const std::string &destination) {
     const std::string start = "PONG from erpl-rev: ";
-    const std::string tail = " [id=" + id + " destination=" + destination + "]";
+    const std::string tail = " [id=" + id + " regs=" + std::to_string(registrations) +
+                             " destination=" + destination + "]";
     size_t n = std::min(request.size(), 255 - start.size() - tail.size());
     // Never cut a character in half.
     while (n > 0 && n < request.size() && (request[n] & 0xC0) == 0x80) --n;

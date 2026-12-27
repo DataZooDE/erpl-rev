@@ -74,6 +74,7 @@ std::unique_ptr<DuckDbBridge> g_bridge;
 // start, so that ABAP notices two servers under one program ID.
 std::string g_destination = cli::kDefaultDestination;
 std::string g_server_id = cli::NewServerId();
+int g_registrations = 5;
 std::mutex g_mtx;
 
 // Default cap on rows returned by Z_DUCKDB_QUERY. A SQL console can issue a
@@ -200,8 +201,10 @@ std::string ColumnsToJson(const std::vector<QueryColumn> &cols) {
 extern "C" RFC_RC SAP_API ZPlanImpl(RFC_CONNECTION_HANDLE, RFC_FUNCTION_HANDLE,
                                     RFC_ERROR_INFO *);
 
-void SetServerIdentity(const std::string &destination, const std::string &program_id) {
+void SetServerIdentity(const std::string &destination, const std::string &program_id,
+                       int registrations) {
     g_destination = destination;
+    g_registrations = registrations;
     dbc::WriteServerView(*g_bridge, destination, program_id);
 }
 
@@ -283,7 +286,7 @@ extern "C" RFC_RC SAP_API ZPingImpl(RFC_CONNECTION_HANDLE,
     try {
         std::string req = GetChars(funcHandle, "REQUTEXT", 255);
         SetChars(funcHandle, "ECHOTEXT", req);
-        SetChars(funcHandle, "RESPTEXT", cli::PingAnswer(req, g_server_id, g_destination));
+        SetChars(funcHandle, "RESPTEXT", cli::PingAnswer(req, g_server_id, g_registrations, g_destination));
         log::get().Info("rfc", "STFC_CONNECTION", {{"req", req}});
         return RFC_OK;
     } catch (const std::exception &e) {
