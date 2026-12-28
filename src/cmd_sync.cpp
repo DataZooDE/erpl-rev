@@ -484,10 +484,15 @@ static int SyncShow(Options &o, const std::string &target) {
     // show the text in force. A server from before v12 has no such table.
     try {
         const QueryResult d = db.Query(
-            "SELECT CAST(d.first_used_ts AS VARCHAR) AS since, d.definition "
-            "FROM _erpl_rev_source_def d JOIN _erpl_rev_delta_state s "
+            // Two first runs at once can both start a row with the same text:
+            // what counts is since when no other text was in force.
+            "WITH d AS (SELECT d.* FROM _erpl_rev_source_def d JOIN _erpl_rev_delta_state s "
             "ON d.source = upper(trim(s.source_from)) WHERE s.target = " +
-            dbc::SqlLiteral(target) + " ORDER BY d.first_used_ts DESC LIMIT 1");
+            dbc::SqlLiteral(target) + "), "
+            "newest AS (FROM d ORDER BY first_used_ts DESC LIMIT 1) "
+            "SELECT CAST(min(d.first_used_ts) AS VARCHAR) AS since, any_value(n.definition) AS definition "
+            "FROM d, newest n WHERE d.first_used_ts > coalesce((SELECT max(o.first_used_ts) FROM d o "
+            "WHERE o.fingerprint <> n.fingerprint), '-infinity'::TIMESTAMPTZ) HAVING count(*) > 0");
         for (const auto &row : json::ParseRows("[" + (d.rows.empty() ? "" : d.rows[0]) + "]")) {
             // SAP appends its own notes to the text when it activates a view.
             std::string text = row.at(1).value.substr(0, row.at(1).value.find("/*+[internal]"));

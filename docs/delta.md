@@ -475,8 +475,9 @@ for example a table that is worked off to nothing, register the target with
 options you used before and add the flag. Give `--cadence` again too, or it
 falls back to `nightly`.
 
-This rule is about runs of a target. A full load with `replicate` or `mass run`
-still replaces its target with what it reads, also when that is nothing.
+This rule is about runs of a target. A full load with `replicate` still replaces
+its target with what it reads, also when that is nothing. `mass run` stops with
+"has no rows to load" before it touches the target.
 
 ### The quiet cycle
 
