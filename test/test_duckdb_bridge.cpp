@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "cycle.hpp"
@@ -1257,16 +1258,53 @@ TEST_CASE("SnapshotMerge: a new column reaches an existing change log",
     CHECK(r.rows[2] == R"({"_op":"U","id":1,"w":10})");
 }
 
-TEST_CASE("SnapshotMerge: empty staging deletes all; fresh target inserts all",
+TEST_CASE("SnapshotMerge: a read that gave no rows does not empty the target",
+          "[bridge][snapshot][edge]") {
+    // A wrong filter, a wrong client or a missing right all look like an empty
+    // source. The reader cannot tell them apart from a source that really is
+    // empty, so the target stays unless its registration says otherwise.
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE es(id INTEGER PRIMARY KEY, v VARCHAR)");
+    db.Execute("INSERT INTO es VALUES (1,'a'),(2,'b')");
+    const std::string registration = GENERATE(
+        std::string(),                                     // not registered
+        "INSERT INTO _erpl_rev_delta_state (target, method, source_from, keys) "
+        "VALUES ('es','SNAPSHOT','SRC','id')",
+        "INSERT INTO _erpl_rev_delta_state (target, method, source_from, keys, "
+        "allow_empty_reload) VALUES ('es','APE_FULL','SRC','id',false)");
+    if (!registration.empty()) db.Execute(registration);
+    // The column the source gained must not reach the target either.
+    db.Execute("CREATE TABLE es__snap(id INTEGER PRIMARY KEY, v VARCHAR, w INTEGER)");
+
+    REQUIRE_THROWS_WITH(db.SnapshotMerge("es", "es__snap", {"id"}),
+                        Catch::Matchers::ContainsSubstring("no rows") &&
+                            Catch::Matchers::ContainsSubstring("es holds 2") &&
+                            Catch::Matchers::ContainsSubstring("--allow-empty-reload"));
+    auto r = db.Query("SELECT * FROM es ORDER BY id");
+    REQUIRE(r.columns.size() == 2);
+    REQUIRE(r.rows.size() == 2);
+}
+
+TEST_CASE("SnapshotMerge: allow_empty_reload lets an empty source empty the target",
           "[bridge][snapshot][edge]") {
     DuckDbBridge db;
     db.Execute("CREATE TABLE es(id INTEGER PRIMARY KEY, v VARCHAR)");
     db.Execute("INSERT INTO es VALUES (1,'a'),(2,'b')");
-    db.Execute("CREATE TABLE es__snap(id INTEGER PRIMARY KEY, v VARCHAR)");   // empty snapshot
-    auto r1 = db.SnapshotMerge("es", "es__snap", {"id"});
-    REQUIRE(r1.del == 2); REQUIRE(r1.ins == 0); REQUIRE(r1.upd == 0);
+    db.Execute("INSERT INTO _erpl_rev_delta_state (target, method, source_from, keys, "
+               "allow_empty_reload) VALUES ('es','SNAPSHOT','SRC','id',true)");
+    db.Execute("CREATE TABLE es__snap(id INTEGER PRIMARY KEY, v VARCHAR)");
+    auto r = db.SnapshotMerge("es", "es__snap", {"id"});
+    REQUIRE(r.del == 2); REQUIRE(r.ins == 0); REQUIRE(r.upd == 0);
     REQUIRE(db.Query("SELECT count(*) AS c FROM es").rows[0] == R"({"c":0})");
-    // now a snapshot that adds two fresh rows
+}
+
+TEST_CASE("SnapshotMerge: the first load of an empty source works; rows insert after it",
+          "[bridge][snapshot][edge]") {
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE es(id INTEGER PRIMARY KEY, v VARCHAR)");
+    db.Execute("CREATE TABLE es__snap(id INTEGER PRIMARY KEY, v VARCHAR)");
+    auto r1 = db.SnapshotMerge("es", "es__snap", {"id"});
+    REQUIRE(r1.del == 0); REQUIRE(r1.ins == 0); REQUIRE(r1.upd == 0);
     db.Execute("CREATE TABLE es__snap(id INTEGER PRIMARY KEY, v VARCHAR)");
     db.Execute("INSERT INTO es__snap VALUES (5,'e'),(6,'f')");
     auto r2 = db.SnapshotMerge("es", "es__snap", {"id"});

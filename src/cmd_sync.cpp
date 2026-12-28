@@ -58,6 +58,8 @@ std::string SyncHelpText(const std::string &sub) {
             "  --extra K=V            Extra driver parameter (repeatable).\n"
             "  --log / --no-log       Per-cycle logging.\n"
             "  --allow-empty-reload / --no-allow-empty-reload\n"
+            "                         Let an empty read empty the target\n"
+            "                         (SNAPSHOT, APE_FULL, a full reload).\n"
             "  --allow-unreleased     Skip the release gate (audited).\n"
             "  Server flags: --dry-run (describe only), -y/--yes,\n"
             "  --non-interactive, --db, --quack-url, --quack-token.\n";

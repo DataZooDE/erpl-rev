@@ -182,6 +182,8 @@ public:
     // and DELETE the target keys absent from the snapshot, in one transaction,
     // then DROP the staging table. Used by the SNAPSHOT delta method to catch
     // hard deletes no change column can report. Returns the diff counts.
+    // Throws, changing nothing, if `staging` is empty and `target` is not,
+    // unless the target is registered with allow_empty_reload.
     SnapshotResult SnapshotMerge(const std::string &target,
                                  const std::string &staging,
                                  const std::vector<std::string> &keys);

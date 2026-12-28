@@ -1116,9 +1116,10 @@ SnapshotResult DuckDbBridge::SnapshotMerge(const std::string &target,
 
     // What the registration asks for: a change log, and possibly a column
     // subset. An unregistered target has neither.
-    bool want_log = false, subset = false;
+    bool want_log = false, subset = false, allow_empty = false;
     {
-        auto reg = con.Query("SELECT coalesce(log_enabled,false), coalesce(columns,'') "
+        auto reg = con.Query("SELECT coalesce(log_enabled,false), coalesce(columns,''), "
+                             "coalesce(allow_empty_reload,false) "
                              "FROM _erpl_rev_delta_state WHERE target=" + SqlLit(target));
         if (reg->HasError())
             throw std::runtime_error("DuckDB snapshot registration read failed: " +
@@ -1126,6 +1127,7 @@ SnapshotResult DuckDbBridge::SnapshotMerge(const std::string &target,
         if (reg->RowCount() > 0) {
             want_log = reg->Collection().GetRows().GetValue(0, 0).GetValue<bool>();
             subset = !reg->Collection().GetRows().GetValue(1, 0).ToString().empty();
+            allow_empty = reg->Collection().GetRows().GetValue(2, 0).GetValue<bool>();
         }
     }
 
@@ -1194,6 +1196,15 @@ SnapshotResult DuckDbBridge::SnapshotMerge(const std::string &target,
         res.upd = cr->Collection().GetRows().GetValue(1, 0).GetValue<int64_t>();
         res.del = cr->Collection().GetRows().GetValue(2, 0).GetValue<int64_t>();
     }
+
+    // No rows at all, against a target that has some: the same rule as for a
+    // full reload (cycle.cpp). A wrong filter or a missing right reads like an
+    // empty source, and a delete cannot be taken back.
+    if (res.ins + res.upd == 0 && res.del > 0 && !allow_empty)
+        throw std::runtime_error(
+            "snapshot: the source gave no rows while target " + target + " holds " +
+            std::to_string(res.del) + "; the target was not changed. If the source really "
+            "is empty, register the target with --allow-empty-reload and run it again.");
 
     // Reconcile the full snapshot onto the target with one native MERGE INTO:
     // update matched keys, insert new keys, delete target keys absent from the

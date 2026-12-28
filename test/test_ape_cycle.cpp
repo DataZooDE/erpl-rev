@@ -141,7 +141,17 @@ TEST_CASE("ape_cycle: control envelope with lastBatch ends an empty scan",
         0);
     CHECK(a.rows_staged == 0);
     CHECK(a.last_batch);
-    // An empty FULL scan reconciles to an empty target (SNAPSHOT semantics).
+    // SNAPSHOT semantics: an empty FULL scan does not empty the target unless
+    // its registration allows it.
+    CHECK_THROWS_WITH(ApeFinalizeFull(db, "t", {"rid"}),
+                      ContainsSubstring("no rows"));
+    CHECK(Cell(db, "SELECT count(*) AS c FROM t") == R"({"c":3})");
+    db.Execute("INSERT INTO _erpl_rev_delta_state (target, method, source_from, "
+               "keys, allow_empty_reload) VALUES ('t','APE_FULL','SRC','rid',true)");
+    ApeApplyFullPackage(db, "t",
+                        "{\"Encoding\":\"csv\",\"Attributes\":{\"message.batchIndex\":0,"
+                        "\"message.lastBatch\":true}}",
+                        0);
     auto c = ApeFinalizeFull(db, "t", {"rid"});
     CHECK(c.del == 3);
     CHECK(Cell(db, "SELECT count(*) AS c FROM t") == R"({"c":0})");
