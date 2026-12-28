@@ -479,6 +479,21 @@ static int SyncShow(Options &o, const std::string &target) {
         std::printf("\nrecent runs\n");
         std::fputs(render::Render(h, o.format).c_str(), stdout);
     }
+
+    // A CDS view can hold the condition that decides which rows leave SAP, so
+    // show the text in force. A server from before v12 has no such table.
+    try {
+        const QueryResult d = db.Query(
+            "SELECT CAST(d.first_used_ts AS VARCHAR) AS since, d.definition "
+            "FROM _erpl_rev_source_def d JOIN _erpl_rev_delta_state s "
+            "ON d.source = upper(trim(s.source_from)) WHERE s.target = " +
+            dbc::SqlLiteral(target) + " ORDER BY d.first_used_ts DESC LIMIT 1");
+        for (const auto &row : json::ParseRows("[" + (d.rows.empty() ? "" : d.rows[0]) + "]"))
+            std::printf("\nsource definition, in force since %s\n%s\n",
+                        row.at(0).value.c_str(), row.at(1).value.c_str());
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "erpl-rev: the source definition cannot be read: %s\n", e.what());
+    }
     return 0;
 }
 

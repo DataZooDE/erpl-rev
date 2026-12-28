@@ -912,6 +912,8 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
       RETURN.
     ENDIF.
 
+    zcl_erpl_rev_util=>record_source_def( ls_state-source_from ).
+
     GET TIME STAMP FIELD DATA(lv_t0).
     CASE ls_state-method.
       WHEN 'WATERMARK'.   rs = run_watermark( is_state = ls_state iv_load_type = CONV string( iv_load_type ) ).

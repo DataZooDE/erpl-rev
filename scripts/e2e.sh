@@ -457,7 +457,7 @@ suite stress ZCL_ERPL_REV_STREAMSTRESS abap/zcl_erpl_rev_streamstress.abap STRES
 suite perf ZCL_ERPL_REV_PERFTEST abap/zcl_erpl_rev_perftest.abap PERF 7 "@perf" \
   "P-KEYS: KEYS_IUD vs IMAGE_IUD on a wide table -- timings reported, correctness asserted"
 
-suite cds ZCL_ERPL_REV_CDSTEST abap/zcl_erpl_rev_cdstest.abap CDS 17 "" \
+suite cds ZCL_ERPL_REV_CDSTEST abap/zcl_erpl_rev_cdstest.abap CDS 18 "" \
   "CDS view entity as a source: keys, parity, parameters, a view with a join"
 
 

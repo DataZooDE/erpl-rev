@@ -96,6 +96,11 @@ CLASS zcl_erpl_rev_cdstest IMPLEMENTATION.
     ok( cond = xsdbool( lv_err IS INITIAL AND lv_res CS '"verdict":"PASSED"' )
         what = 'join: validate passes' detail = |{ lv_err }{ lv_res }| ).
 
+    " The text of the view that was read is kept: one row, the text as it stands.
+    ok( cond = xsdbool( cnt( |SELECT count(*) AS c FROM _erpl_rev_source_def | &&
+                             |WHERE source='ZERPL_C_FLIGHTS_DE' AND contains(definition,'countryfr')| ) = 1 )
+        what = 'join: the text of the view is kept' ).
+
     " (e) the connection moves to another country: its flights disappear. The
     " snapshot sees that by itself, the watermark needs a full reload.
     UPDATE spfli SET countryfr = 'US' WHERE carrid = 'LH' AND connid = '9999'.

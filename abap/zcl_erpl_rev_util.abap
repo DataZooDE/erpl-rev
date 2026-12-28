@@ -227,6 +227,11 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
                 iv_record   TYPE abap_bool DEFAULT abap_true
       RETURNING VALUE(rs)   TYPE ty_repl.
 
+    "! Keep the text a CDS view has now, in _erpl_rev_source_def, before it is
+    "! read. Does nothing for a table. Best effort, like record_run.
+    CLASS-METHODS record_source_def
+      IMPORTING iv_source TYPE csequence.
+
     "! Record ONE replication-run statistics row into the DuckDB control table
     "! _erpl_rev_run_stats (created at server boot) — full or incremental. This is
     "! the dashboard feed (view erpl_rev_run_stats); see docs/stats.md. run_id + ts
@@ -1024,6 +1029,27 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     ENDIF.
   ENDMETHOD.
 
+  METHOD record_source_def.
+    DATA(lv_name) = to_upper( condense( CONV string( iv_source ) ) ).
+    IF is_cds( lv_name ) = abap_false. RETURN. ENDIF.
+    " The DDL source carries the name of its view (always so for view entities).
+    SELECT SINGLE source FROM ddddlsrc
+      WHERE ddlname = @lv_name AND as4local = 'A'
+      INTO @DATA(lv_text).
+    IF sy-subrc <> 0. RETURN. ENDIF.
+    REPLACE ALL OCCURRENCES OF `'` IN lv_text WITH `''`.
+    " The newest row is extended while the text stays the same; a changed text,
+    " also a changed-back one, starts a row. One statement, so the server can
+    " repeat it when two runs write at once.
+    query(
+      |INSERT INTO _erpl_rev_source_def (source, definition, fingerprint, first_used_ts, last_used_ts) | &&
+      |SELECT s.source, s.definition, md5(s.definition), coalesce((SELECT d.first_used_ts | &&
+      |FROM _erpl_rev_source_def d WHERE d.source = s.source AND d.fingerprint = md5(s.definition) | &&
+      |AND d.first_used_ts = (SELECT max(first_used_ts) FROM _erpl_rev_source_def WHERE source = s.source)), | &&
+      |now()), now() FROM (SELECT '{ lv_name }' AS source, '{ lv_text }' AS definition) s | &&
+      |ON CONFLICT (source, first_used_ts) DO UPDATE SET last_used_ts = excluded.last_used_ts| ).
+  ENDMETHOD.
+
   METHOD record_run.
     " Compose one INSERT into the server-owned stats table (run_id + ts default in
     " the server). Controlled enums (run_type/method/status) are not escaped; the
@@ -1057,6 +1083,12 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     IF ls_desc-fields IS INITIAL.
       rs-error = |table { iv_tab } not found or has no fields|.
       RETURN.
+    ENDIF.
+
+    " A full load on its own; the reloads inside a delta cycle and the parallel
+    " workers pass iv_record = abap_false, their owner has recorded it.
+    IF iv_record = abap_true.
+      record_source_def( iv_tab ).
     ENDIF.
 
     " Structure watchdog. describe_table has just computed the DDIC field list --
@@ -1868,6 +1900,8 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
 
     DATA(ld) = describe_table( iv_tab = iv_tab iv_target = iv_target iv_columns = iv_columns ).
     IF ld-error IS NOT INITIAL. rs-error = ld-error. RETURN. ENDIF.
+
+    record_source_def( iv_tab ).
 
     " Create the heap target WITHOUT a primary key: the workers append disjoint
     " ranges concurrently, and the PK is built once at the end. iv_recreate is

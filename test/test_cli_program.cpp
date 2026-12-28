@@ -184,4 +184,31 @@ TEST_CASE("program: a printed follow-up command names ERPL_REV too", "[program]"
     CHECK(r.code == 3);
     CHECK_THAT(r.out, ContainsSubstring("erpl-rev sql --destination ERPL_REV \"SELECT"));
 }
+
+TEST_CASE("program: sync show prints the view text in force", "[program][cli]") {
+    Home h;
+    const auto file = h.File("s.duckdb", "ERPL_REV");
+    {
+        erpl_rev::DuckDbBridge db(file);
+        db.Execute("INSERT INTO _erpl_rev_delta_state (target, method, source_from, keys) "
+                   "VALUES ('de','SNAPSHOT','zerpl_c_flights_de','CARRID'), "
+                   "('plain','SNAPSHOT','SFLIGHT','CARRID')");
+        db.Execute("INSERT INTO _erpl_rev_source_def VALUES "
+                   "('ZERPL_C_FLIGHTS_DE', 'old text', 'x', "
+                   " TIMESTAMPTZ '2026-01-10 10:00:00+00', TIMESTAMPTZ '2026-01-11 10:00:00+00'), "
+                   "('ZERPL_C_FLIGHTS_DE', 'define view' || chr(10) || '  where x = ''DE''', 'y', "
+                   " TIMESTAMPTZ '2026-02-10 10:00:00+00', TIMESTAMPTZ '2026-02-11 10:00:00+00')");
+    }
+    const Run r = h.Program({"sync", "show", "de", "--db", file});
+    INFO(r.out);
+    CHECK(r.code == 0);
+    CHECK_THAT(r.out, ContainsSubstring("in force since 2026-02-10"));
+    CHECK_THAT(r.out, ContainsSubstring("define view\n  where x = 'DE'"));
+    CHECK(r.out.find("old text") == std::string::npos);
+
+    const Run p = h.Program({"sync", "show", "plain", "--db", file});
+    INFO(p.out);
+    CHECK(p.code == 0);
+    CHECK(p.out.find("in force") == std::string::npos);
+}
 #endif
