@@ -58,6 +58,8 @@ std::string SyncHelpText(const std::string &sub) {
             "  --extra K=V            Extra driver parameter (repeatable).\n"
             "  --log / --no-log       Per-cycle logging.\n"
             "  --allow-empty-reload / --no-allow-empty-reload\n"
+            "                         Let an empty read empty the target\n"
+            "                         (SNAPSHOT, APE_FULL, a full reload).\n"
             "  --allow-unreleased     Skip the release gate (audited).\n"
             "  Server flags: --dry-run (describe only), -y/--yes,\n"
             "  --non-interactive, --db, --quack-url, --quack-token.\n";
@@ -476,6 +478,30 @@ static int SyncShow(Options &o, const std::string &target) {
     if (!h.rows.empty()) {
         std::printf("\nrecent runs\n");
         std::fputs(render::Render(h, o.format).c_str(), stdout);
+    }
+
+    // A CDS view can hold the condition that decides which rows leave SAP, so
+    // show the text in force. A server from before v12 has no such table.
+    try {
+        const QueryResult d = db.Query(
+            // Two first runs at once can both start a row with the same text:
+            // what counts is since when no other text was in force.
+            "WITH d AS (SELECT d.* FROM _erpl_rev_source_def d JOIN _erpl_rev_delta_state s "
+            "ON d.source = upper(trim(s.source_from)) WHERE s.target = " +
+            dbc::SqlLiteral(target) + "), "
+            "newest AS (FROM d ORDER BY first_used_ts DESC LIMIT 1) "
+            "SELECT CAST(min(d.first_used_ts) AS VARCHAR) AS since, any_value(n.definition) AS definition "
+            "FROM d, newest n WHERE d.first_used_ts > coalesce((SELECT max(o.first_used_ts) FROM d o "
+            "WHERE o.fingerprint <> n.fingerprint), '-infinity'::TIMESTAMPTZ) HAVING count(*) > 0");
+        for (const auto &row : json::ParseRows("[" + (d.rows.empty() ? "" : d.rows[0]) + "]")) {
+            // SAP appends its own notes to the text when it activates a view.
+            std::string text = row.at(1).value.substr(0, row.at(1).value.find("/*+[internal]"));
+            text.erase(text.find_last_not_of(" \r\n") + 1);
+            std::printf("\nsource definition, in force since %s\n%s\n",
+                        row.at(0).value.c_str(), text.c_str());
+        }
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "erpl-rev: the source definition cannot be read: %s\n", e.what());
     }
     return 0;
 }

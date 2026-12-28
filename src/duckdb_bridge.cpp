@@ -799,6 +799,22 @@ std::string BuildInsert(const std::string &target,
 
 } // namespace
 
+// A full reload (SNAPSHOT) reads into `<target>__snap` for as long as the table
+// takes, and the lease of its target lasts 600 s. A second run that finds it
+// expired creates the same stage again under the first one, and the first merges
+// what little is in it. So every package of a running reload keeps the lease,
+// also those of its parallel workers. Once a minute is enough. If two packages
+// renew it at once, one of them fails, and that is as good.
+static void KeepLease(duckdb::Connection &con, const std::string &staging) {
+    static const std::string suffix = "__snap";
+    if (staging.size() <= suffix.size() ||
+        LowerName(staging.substr(staging.size() - suffix.size())) != suffix)
+        return;
+    con.Query("UPDATE _erpl_rev_delta_state SET lease_ts = now() WHERE lower(target) = lower(" +
+              SqlLit(staging.substr(0, staging.size() - suffix.size())) +
+              ") AND status = 'RUNNING' AND lease_ts < now() - INTERVAL 60 SECOND");
+}
+
 long long DuckDbBridge::Ingest(const std::string &target,
                                const std::string &json_rows,
                                IngestMode mode,
@@ -811,6 +827,7 @@ long long DuckDbBridge::Ingest(const std::string &target,
     // typed CREATE TABLE, before any rows are inserted.
     if (!init_sql.empty()) Exec(con, init_sql);
     if (!ddl.empty()) Exec(con, ddl);
+    KeepLease(con, target);
 
     auto rows = json::ParseRows(json_rows);
     if (rows.empty()) {
@@ -863,6 +880,7 @@ long long DuckDbBridge::IngestBxml(const std::string &target,
     duckdb::Connection con(*db_);
     if (!init_sql.empty()) Exec(con, init_sql);
     if (!ddl.empty()) Exec(con, ddl);
+    KeepLease(con, target);
 
     // Streamed, not materialised. `Decode` would build the whole package as a
     // vector<vector<string>> first -- 21 million std::string allocations and
@@ -1095,6 +1113,17 @@ SnapshotResult DuckDbBridge::SnapshotMerge(const std::string &target,
                                            const std::vector<std::string> &keys) {
     duckdb::Connection con(*db_);
 
+    // From the first look at the stage to the last write everything sees one
+    // state. The stage has a fixed name: a run whose lease ran out can still be
+    // here while the next one creates it again, empty at first. Counted outside
+    // the transaction, the rows below could be there and the merge find none.
+    Exec(con, "BEGIN");
+    struct Undo {
+        duckdb::Connection &con;
+        bool committed = false;
+        ~Undo() { if (!committed) con.Query("ROLLBACK"); }
+    } undo{con};
+
     // Column names (lowercased) and types of a table.
     auto describe = [&](const std::string &table) {
         auto d = con.Query("SELECT * FROM " + table + " LIMIT 0");
@@ -1116,16 +1145,18 @@ SnapshotResult DuckDbBridge::SnapshotMerge(const std::string &target,
 
     // What the registration asks for: a change log, and possibly a column
     // subset. An unregistered target has neither.
-    bool want_log = false, subset = false;
+    bool want_log = false, subset = false, allow_empty = false;
     {
-        auto reg = con.Query("SELECT coalesce(log_enabled,false), coalesce(columns,'') "
-                             "FROM _erpl_rev_delta_state WHERE target=" + SqlLit(target));
+        auto reg = con.Query("SELECT coalesce(log_enabled,false), coalesce(columns,''), "
+                             "coalesce(allow_empty_reload,false) "
+                             "FROM _erpl_rev_delta_state WHERE lower(target)=lower(" + SqlLit(target) + ")");
         if (reg->HasError())
             throw std::runtime_error("DuckDB snapshot registration read failed: " +
                                      reg->GetError());
         if (reg->RowCount() > 0) {
             want_log = reg->Collection().GetRows().GetValue(0, 0).GetValue<bool>();
             subset = !reg->Collection().GetRows().GetValue(1, 0).ToString().empty();
+            allow_empty = reg->Collection().GetRows().GetValue(2, 0).GetValue<bool>();
         }
     }
 
@@ -1195,6 +1226,15 @@ SnapshotResult DuckDbBridge::SnapshotMerge(const std::string &target,
         res.del = cr->Collection().GetRows().GetValue(2, 0).GetValue<int64_t>();
     }
 
+    // No rows at all, against a target that has some: the same rule as for a
+    // full reload (cycle.cpp). A wrong filter or a missing right reads like an
+    // empty source, and a delete cannot be taken back.
+    if (res.ins + res.upd == 0 && res.del > 0 && !allow_empty)
+        throw std::runtime_error(
+            "snapshot: the source gave no rows while target " + target + " holds " +
+            std::to_string(res.del) + "; the target was not changed. If the source really "
+            "is empty, register the target with --allow-empty-reload and run it again.");
+
     // Reconcile the full snapshot onto the target with one native MERGE INTO:
     // update matched keys, insert new keys, delete target keys absent from the
     // snapshot — then drop the staging table, atomically. (HLD §4.3.)
@@ -1217,44 +1257,39 @@ SnapshotResult DuckDbBridge::SnapshotMerge(const std::string &target,
     m += " WHEN NOT MATCHED THEN INSERT (" + collist + ") VALUES (" + svals + ")";
     m += " WHEN NOT MATCHED BY SOURCE THEN DELETE";
 
-    Exec(con, "BEGIN");
-    try {
-        for (const auto &w : widen) Exec(con, w);
+    for (const auto &w : widen) Exec(con, w);
 
-        // The change log, in the shape and with the meaning the watermark tier
-        // gives it, and in the same transaction as the merge. Written BEFORE the
-        // merge, which destroys what the three statements compare against. Only
-        // real changes: a snapshot re-reads every row on every run.
-        if (want_log) {
-            cycle::EnsureChangeLog(con, target, cols);
-            const std::string log = cycle::ChangeLogName(target);
-            auto rq = con.Query("SELECT nextval('_erpl_rev_run_seq')");
-            if (rq->HasError())
-                throw std::runtime_error("snapshot: cannot allocate a run id: " + rq->GetError());
-            const std::string run_id = std::to_string(rq->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>());
-            // _commit_ts stays NULL: a snapshot has no source clock.
-            auto append = [&](const std::string &vals, const char *op, const std::string &from) {
-                Exec(con, "INSERT INTO " + log + " (" + collist +
-                          ", _seq, _op, _run_id, _commit_ts, _applied_at) SELECT " + vals +
-                          ", nextval('" + log + "_seq'), '" + op + "', " + run_id +
-                          ", NULL, now() " + from);
-            };
-            append(tvals, "D", "FROM " + target + " t WHERE NOT EXISTS (SELECT 1 FROM " +
-                               staging + " s WHERE " + key_join("t", "s") + ")");
-            if (!changed.empty())
-                append(svals, "U", "FROM " + staging + " s JOIN " + target + " t ON " +
-                                   key_join("t", "s") + " WHERE " + changed);
-            append(svals, "I", "FROM " + staging + " s WHERE NOT EXISTS (SELECT 1 FROM " +
-                               target + " t WHERE " + key_join("t", "s") + ")");
-        }
-
-        Exec(con, m);
-        Exec(con, "DROP TABLE " + staging);
-        Exec(con, "COMMIT");
-    } catch (...) {
-        Exec(con, "ROLLBACK");
-        throw;
+    // The change log, in the shape and with the meaning the watermark tier
+    // gives it, and in the same transaction as the merge. Written BEFORE the
+    // merge, which destroys what the three statements compare against. Only
+    // real changes: a snapshot re-reads every row on every run.
+    if (want_log) {
+        cycle::EnsureChangeLog(con, target, cols);
+        const std::string log = cycle::ChangeLogName(target);
+        auto rq = con.Query("SELECT nextval('_erpl_rev_run_seq')");
+        if (rq->HasError())
+            throw std::runtime_error("snapshot: cannot allocate a run id: " + rq->GetError());
+        const std::string run_id = std::to_string(rq->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>());
+        // _commit_ts stays NULL: a snapshot has no source clock.
+        auto append = [&](const std::string &vals, const char *op, const std::string &from) {
+            Exec(con, "INSERT INTO " + log + " (" + collist +
+                      ", _seq, _op, _run_id, _commit_ts, _applied_at) SELECT " + vals +
+                      ", nextval('" + log + "_seq'), '" + op + "', " + run_id +
+                      ", NULL, now() " + from);
+        };
+        append(tvals, "D", "FROM " + target + " t WHERE NOT EXISTS (SELECT 1 FROM " +
+                           staging + " s WHERE " + key_join("t", "s") + ")");
+        if (!changed.empty())
+            append(svals, "U", "FROM " + staging + " s JOIN " + target + " t ON " +
+                               key_join("t", "s") + " WHERE " + changed);
+        append(svals, "I", "FROM " + staging + " s WHERE NOT EXISTS (SELECT 1 FROM " +
+                           target + " t WHERE " + key_join("t", "s") + ")");
     }
+
+    Exec(con, m);
+    Exec(con, "DROP TABLE " + staging);
+    Exec(con, "COMMIT");
+    undo.committed = true;
     return res;
 }
 

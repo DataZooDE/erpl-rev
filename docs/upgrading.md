@@ -4,6 +4,23 @@ What changes for a system that is **already replicating**, in the order it will 
 you. If you are installing for the first time, read [`INSTALL.md`](INSTALL.md)
 instead — none of this applies to an empty system.
 
+## An empty read no longer empties a `SNAPSHOT` or `APE_FULL` target
+
+Before, a run whose source gave no rows deleted every row of the target. Now the
+run fails and the target stays as it was, because a wrong filter or a missing
+right looks exactly like an empty source.
+
+- If a source of yours is really empty at times, allow it for that target before
+  the upgrade or after the first failed run: run its `sync create` command again
+  with `--allow-empty-reload` added. Give `--cadence` again, or it falls back to
+  `nightly`. Targets that already have the flag (set for full
+  reloads) are allowed.
+- The change is in the server, so it applies as soon as you upgrade the binary.
+
+Upgrade the ABAP objects too (`erpl-rev setup`). They keep the text of a CDS view
+that is read and refuse triggers on a view. The control database gets a new table,
+`_erpl_rev_source_def` (version 12).
+
 ## Several servers at one SAP system
 
 Nothing to do for a single server: names, jobs and triggers stay as they are.
@@ -92,10 +109,10 @@ erpl-rev doctor     # verifies the objects the server expects are present
 
 ## The control database migrates itself, and only forwards
 
-On first open the binary applies migrations **v2 through v11** to your existing
+On first open the binary applies migrations **v2 through v12** to your existing
 `.duckdb` file. It is in place and automatic; there is no export/import step.
 (v9 adds the APE subscription/spill state, v10 the release-gate override and
-warning, v11 the registered column subset.)
+warning, v11 the registered column subset, v12 the texts of the views read.)
 
 - **A file is never downgraded.** An *older* binary opening a *newer* file refuses
   to open it and names both versions, rather than failing deep inside a query for a

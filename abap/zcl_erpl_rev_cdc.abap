@@ -305,7 +305,13 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
     DATA lv_src TYPE tabname.
     lv_src = to_upper( iv_source ).
     SELECT SINGLE tabclass FROM dd02l INTO @DATA(lv_class) WHERE tabname = @lv_src.
-    IF sy-subrc = 0 AND lv_class <> 'TRANSP'.
+    " A CDS view has no entry in DD02L, so the check below never sees one.
+    IF lv_class <> 'TRANSP' AND zcl_erpl_rev_util=>is_cds( lv_src ) = abap_true.
+      rv_error = |{ lv_src } is a CDS view; triggers need a table and would log every | &&
+                 |row of it. Use SNAPSHOT or WATERMARK.|.
+      RETURN.
+    ENDIF.
+    IF lv_class IS NOT INITIAL AND lv_class <> 'TRANSP'.
       rv_error = |CDC: source { iv_source } is { lv_class }; trigger-CDC needs a | &&
                  |transparent table (pool/cluster/view/ADSO are not trigger-trackable — | &&
                  |use the SNAPSHOT delta method instead)|.

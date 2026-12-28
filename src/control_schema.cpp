@@ -186,6 +186,16 @@ const std::vector<Migration> &Migrations() {
         "SELECT 1",
     }},
 
+    // v12 -- which definition a CDS view had when it was read. A view can hold
+    // the condition that keeps rows inside SAP, so a run must lead back to the
+    // text it used. One row per spell of a text: written by ABAP before a run.
+    {12, "source definitions: the text of the views that were read", {
+        "CREATE TABLE IF NOT EXISTS _erpl_rev_source_def ("
+        "source VARCHAR, definition VARCHAR, fingerprint VARCHAR, "
+        "first_used_ts TIMESTAMPTZ, last_used_ts TIMESTAMPTZ, "
+        "PRIMARY KEY (source, first_used_ts))",
+    }},
+
     };
     // clang-format on
     return kMigrations;

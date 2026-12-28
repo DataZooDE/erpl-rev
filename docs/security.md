@@ -147,6 +147,26 @@ S_RFC: ACTVT=16, RFC_TYPE=FUGR, RFC_NAME=ZERPL_REV
 - `erpl-rev doctor` needs neither: it only reads, and it reports whether
   `S_DEVELOP` is present so the gap is visible before anyone tries to deploy.
 
+## 6b. Sending only some rows and columns
+A CDS view with a condition, replicated instead of its table, sends only the rows
+and columns it returns, however it is loaded
+([recipe](delta.md#only-the-wanted-rows-a-view-in-sap)).
+
+- **Rights.** erpl-rev checks no right on tables. To have SAP check one, add an
+  access control (DCL) to the view; SAP applies it to every read of the view, for
+  the user who runs the load. Without the right SAP returns **no rows and no
+  error**. A `SNAPSHOT` run then fails and keeps the target. A user with a right
+  for only some rows gets only those, and a `SNAPSHOT` run removes the others from
+  the target. A `replicate` replaces its target with what it got.
+- **It is not an authorisation on the table.** Whoever may give erpl-rev orders
+  can still replicate the table under the view. The view decides what the loads
+  you set up send, not what can be asked for.
+- **It does not clean up.** Rows loaded from the table before stay on the server
+  until you drop that target.
+- **The record of the text** in `_erpl_rev_source_def` is written by the ABAP side
+  just before a load. It holds the text of the view itself, not of anything below
+  it, and it is no tamper-proof log. It holds whatever values the condition names.
+
 ## 7. What erpl-rev does NOT do (assurances for Basis)
 - **Non-modifying**: ships only `Z*` objects in package `ZERPL_CORE`; modifies **no** SAP
   standard repository/customizing objects; no kernel/core changes.
