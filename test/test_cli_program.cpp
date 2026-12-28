@@ -196,7 +196,8 @@ TEST_CASE("program: sync show prints the view text in force", "[program][cli]") 
         db.Execute("INSERT INTO _erpl_rev_source_def VALUES "
                    "('ZERPL_C_FLIGHTS_DE', 'old text', 'x', "
                    " TIMESTAMPTZ '2026-01-10 10:00:00+00', TIMESTAMPTZ '2026-01-11 10:00:00+00'), "
-                   "('ZERPL_C_FLIGHTS_DE', 'define view' || chr(10) || '  where x = ''DE''', 'y', "
+                   "('ZERPL_C_FLIGHTS_DE', 'define view' || chr(10) || '  where x = ''DE''' || chr(10) || "
+                   "'/*+[internal] {' || chr(10) || '\"BASEINFO\":1}*/', 'y', "
                    " TIMESTAMPTZ '2026-02-10 10:00:00+00', TIMESTAMPTZ '2026-02-11 10:00:00+00')");
     }
     const Run r = h.Program({"sync", "show", "de", "--db", file});
@@ -205,6 +206,7 @@ TEST_CASE("program: sync show prints the view text in force", "[program][cli]") 
     CHECK_THAT(r.out, ContainsSubstring("in force since 2026-02-10"));
     CHECK_THAT(r.out, ContainsSubstring("define view\n  where x = 'DE'"));
     CHECK(r.out.find("old text") == std::string::npos);
+    CHECK(r.out.find("BASEINFO") == std::string::npos);
 
     const Run p = h.Program({"sync", "show", "plain", "--db", file});
     INFO(p.out);

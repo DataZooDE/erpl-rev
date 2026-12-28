@@ -488,9 +488,13 @@ static int SyncShow(Options &o, const std::string &target) {
             "FROM _erpl_rev_source_def d JOIN _erpl_rev_delta_state s "
             "ON d.source = upper(trim(s.source_from)) WHERE s.target = " +
             dbc::SqlLiteral(target) + " ORDER BY d.first_used_ts DESC LIMIT 1");
-        for (const auto &row : json::ParseRows("[" + (d.rows.empty() ? "" : d.rows[0]) + "]"))
+        for (const auto &row : json::ParseRows("[" + (d.rows.empty() ? "" : d.rows[0]) + "]")) {
+            // SAP appends its own notes to the text when it activates a view.
+            std::string text = row.at(1).value.substr(0, row.at(1).value.find("/*+[internal]"));
+            text.erase(text.find_last_not_of(" \r\n") + 1);
             std::printf("\nsource definition, in force since %s\n%s\n",
-                        row.at(0).value.c_str(), row.at(1).value.c_str());
+                        row.at(0).value.c_str(), text.c_str());
+        }
     } catch (const std::exception &e) {
         std::fprintf(stderr, "erpl-rev: the source definition cannot be read: %s\n", e.what());
     }

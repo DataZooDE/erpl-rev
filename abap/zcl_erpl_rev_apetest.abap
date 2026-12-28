@@ -202,8 +202,10 @@ CLASS zcl_erpl_rev_apetest IMPLEMENTATION.
     ok( cond = xsdbool( ls_got-chunk_size = 100 )
         what = 'M1 chunk size survives' detail = |{ ls_got-chunk_size }| ).
 
+    " two targets on one source must not share a subscriber name
     ls-target = 'ape_t_full'.
     ls-method = 'APE_FULL'.
+    ls-subscriber_process = 'ERPLREVFULL'.
     lv_e = zcl_erpl_rev_delta=>register( ls ).
     ok( cond = xsdbool( lv_e IS INITIAL ) what = 'M1 full registers' detail = lv_e ).
 
@@ -223,7 +225,7 @@ CLASS zcl_erpl_rev_apetest IMPLEMENTATION.
     ls-source_from = 'ZERPL_APE_D'.
     ls-keys = 'RID'.
     ls-cadence = 'hourly'.
-    ls-subscriber_process = 'ERPLREV99'.
+    ls-subscriber_process = 'ERPLREVREL'.
 
     ls-target = 'ape_t_rel1'.
     CLEAR ls-allow_unreleased.
