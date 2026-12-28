@@ -404,7 +404,7 @@ suite parity ZCL_ERPL_REV_PARITYTEST abap/zcl_erpl_rev_paritytest.abap PARITY 10
   "every method against a full load, cell by cell -- and the watermark's blindness"
 
 # leaves no orphan objects. Needs ZCL_ERPL_REV_CDC[TEST] + the CDC FMs (mkfm).
-suite cdc ZCL_ERPL_REV_CDCTEST abap/zcl_erpl_rev_cdctest.abap CDC 49 "" \
+suite cdc ZCL_ERPL_REV_CDCTEST abap/zcl_erpl_rev_cdctest.abap CDC 51 "" \
   "real HANA triggers capture physical deletes; a RAW column survives the log as bytes"
 
 # APE (DoD AC-1..AC-5): FR-2 fail-fast gates, release gate, FULL scan (m1-m3);

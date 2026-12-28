@@ -10,6 +10,7 @@ CLASS zcl_erpl_rev_cdctest DEFINITION PUBLIC FINAL CREATE PUBLIC.
     METHODS m2_full_iud.
     METHODS m3_sflight.
     METHODS m4_keys_iud.
+    METHODS m5_cds_view.
 ENDCLASS.
 
 CLASS zcl_erpl_rev_cdctest IMPLEMENTATION.
@@ -35,6 +36,7 @@ CLASS zcl_erpl_rev_cdctest IMPLEMENTATION.
         m2_full_iud( ).
         m3_sflight( ).
         m4_keys_iud( ).
+        m5_cds_view( ).
       CATCH cx_root INTO DATA(lx).
         mv_fail = mv_fail + 1.
         out->write( |DUMP: { lx->get_text( ) }| ).
@@ -340,6 +342,18 @@ CLASS zcl_erpl_rev_cdctest IMPLEMENTATION.
     zcl_erpl_rev_util=>query( |DROP TABLE IF EXISTS _erpl_rev_log_sflight_keys| ).
     zcl_erpl_rev_util=>query( |DROP SEQUENCE IF EXISTS _erpl_rev_log_sflight_keys_seq| ).
     zcl_erpl_rev_util=>query( |DROP TABLE IF EXISTS sflight_keys| ).
+  ENDMETHOD.
+
+  METHOD m5_cds_view.
+    " A CDS view has no entry in DD02L, so the check of the table kind never saw
+    " it. It is refused by name, before anything is registered or created.
+    DATA(lv_pe) = zcl_erpl_rev_cdc=>provision(
+      iv_target = 'cdc_view' iv_source = 'ZERPL_C_FLIGHTS_DE'
+      iv_keys = 'CARRID,CONNID,FLDATE' iv_mode = 'DELETE_ONLY' ).
+    ok( cond = xsdbool( lv_pe CS 'is a CDS view' AND lv_pe CS 'SNAPSHOT or WATERMARK' )
+        what = 'CDC refuses triggers on a CDS view' detail = lv_pe ).
+    ok( cond = xsdbool( cnt( |SELECT count(*) AS c FROM _erpl_rev_cdc WHERE target='cdc_view'| ) = 0 )
+        what = 'CDC left nothing behind for the refused view' ).
   ENDMETHOD.
 
   METHOD m3_sflight.
