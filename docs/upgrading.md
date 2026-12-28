@@ -4,6 +4,35 @@ What changes for a system that is **already replicating**, in the order it will 
 you. If you are installing for the first time, read [`INSTALL.md`](INSTALL.md)
 instead — none of this applies to an empty system.
 
+## `setup` of 2026.12.27 and 2026.12.28 does not notice changed objects
+
+If SAP has the objects of 2026.12.27 or later, `setup` of these two releases says
+"nothing" and writes none of the changed ones. `doctor` says nothing either.
+
+Later releases compare each object in SAP with their own. `doctor` names the
+ones that differ or are missing (the check `sap.objects`), and `setup` writes
+those and no others. `setup --dry-run` shows the list and writes nothing.
+
+`setup` also notes in SAP which release wrote the objects. An older release does
+not write over newer ones: upgrade the program. A build without a release number
+cannot compare, and says so.
+
+If you use 2026.12.28 today, write its three changed classes by hand, in this
+order:
+
+```bash
+erpl-rev abap export abap-out
+export SAP_PASSWORD=...
+adt() { uvx erpl-adt --host <host> --port <port> --client <client> \
+        --user <user> --password-env SAP_PASSWORD --timeout 600 "$@"; }
+adt source write ZCL_ERPL_REV_UTIL  --file abap-out/zcl_erpl_rev_util.abap  --activate
+adt source write ZCL_ERPL_REV_DELTA --file abap-out/zcl_erpl_rev_delta.abap --activate
+adt source write ZCL_ERPL_REV_CDC   --file abap-out/zcl_erpl_rev_cdc.abap   --activate
+```
+
+Add `--transport <request>` if the objects are in a transportable package.
+Do it at a quiet moment, because activating can end a running job.
+
 ## An empty read no longer empties a `SNAPSHOT` or `APE_FULL` target
 
 Before, a run whose source gave no rows deleted every row of the target. Now the
@@ -27,11 +56,13 @@ Nothing to do for a single server: names, jobs and triggers stay as they are.
 
 The ABAP objects are shared, so upgrade them once, first, with plain
 `erpl-rev setup` at a quiet moment (activating can end a running job). Then
-upgrade each server. There is nothing to migrate. `setup` deploys the objects
-first and then asks the new ABAP what is missing. It regenerates the function
-modules only if some are missing, or if no server answers and no other one is
-there. It changes an existing `ERPL_REV` destination only with `--program-id` or
-`--gwserv`. Earlier versions of `setup` did not upgrade a working system at all.
+upgrade each server. There is nothing to migrate. `setup` writes the objects that
+differ or are missing. It regenerates the function modules if some are missing,
+if no server answers and no other one is there, or if `ZCL_ERPL_REV_MKFM`
+changed and no other server is there. With another server there it tells you to
+run that class yourself. It changes an existing `ERPL_REV` destination only with
+`--program-id` or `--gwserv`. `setup --destination` never writes over the shared
+objects. Releases before 2026.12.27 did not upgrade a working system at all.
 A second server is added with
 [`setup --destination`](server.md#a-second-server-at-the-same-sap-system).
 
@@ -96,16 +127,17 @@ and **adds optional parameters** to two existing interfaces (`IV_IMAGES` on
 precisely so that the order below is recoverable rather than fatal.
 
 ```bash
-erpl-rev setup      # deploys the ABAP objects and regenerates the function modules
-erpl-rev doctor     # verifies the objects the server expects are present
+erpl-rev setup      # writes the ABAP objects that changed, and the function modules
+erpl-rev doctor     # names objects that differ from the ones of the program
 ```
 
-> **`doctor` checks that the function modules EXIST. It does not check their
-> SIGNATURES.** A system carrying an older `Z_DUCKDB_PLAN` — the name present, the
-> parameters not — passes `doctor` and then fails at run time with an RFC parameter
-> error that names the parameter but not the cause. If you see one, re-run
-> `erpl-rev setup` before investigating anything else. Automating this check is
-> known work that is not in this release.
+> **`doctor` does not check the SIGNATURES of the function modules.** A system
+> with an older `Z_DUCKDB_PLAN` (the name present, the parameters not) passes
+> `doctor` and then fails at run time with an RFC parameter error that names the
+> parameter but not the cause. If you see one, run the class that generates the
+> modules: `uvx erpl-adt object run ZCL_ERPL_REV_MKFM`, with the connection
+> options shown above. `setup` runs it only when the class itself changed or
+> modules are missing.
 
 ## The control database migrates itself, and only forwards
 

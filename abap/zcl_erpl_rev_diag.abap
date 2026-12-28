@@ -49,6 +49,8 @@ CLASS zcl_erpl_rev_diag IMPLEMENTATION.
     SELECT COUNT(*) FROM tfdir
       WHERE funcname LIKE 'Z/_DUCKDB/_%' ESCAPE '/' INTO @DATA(lv_modules).
     out->write( |functions count={ lv_modules }| ).
+    " The release that wrote these objects; setup puts it in. Sent raw, none.
+    out->write( |abap version=unknown| ).
     LOOP AT lt_dest INTO DATA(ls_dest).
       DATA(ls_srv) = zcl_erpl_rev_util=>probe_server( ls_dest-rfcdest ).
       out->write( |server={ ls_dest-rfcdest } rc={ ls_srv-rc } id={ ls_srv-id } | &&

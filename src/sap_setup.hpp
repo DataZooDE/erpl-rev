@@ -27,7 +27,12 @@
 
 #include "cli_common.hpp"
 #include <string>
+#include <string_view>
 #include <vector>
+
+#ifndef ERPL_REV_VERSION
+#define ERPL_REV_VERSION "dev"
+#endif
 
 namespace erpl_rev::setup {
 
@@ -63,6 +68,8 @@ struct Options : cli::ConnOptions {
 
     bool print_runbook = false;
     bool save_password = false;
+    // The release this program is; no flag, a test sets it.
+    std::string version = ERPL_REV_VERSION;
 };
 
 // Consume one option if it belongs to setup/doctor. Returns false if the flag is
@@ -106,6 +113,12 @@ struct Diagnosis {
     std::vector<ServerSeen> servers;
     bool lists_servers = false;   // the probe is of this version or newer
     int functions = 0;            // Z_DUCKDB_* modules present
+    // The ABAP objects as they are in SAP, compared with those of this program.
+    // `unread` could not be read, so nothing is known about them.
+    std::vector<std::string> missing, differ, unread;
+    std::string unread_why;
+    std::string release;          // that wrote the objects in SAP; "" if not said
+    bool mkfm_changed = false;    // carried over to the second plan of one run
     std::vector<Check> checks;
     bool have_uvx = false;
     bool adt_reachable = false;
@@ -131,6 +144,8 @@ struct Diagnosis {
 // What setup intends to do, derived from a Diagnosis. Pure; no I/O.
 struct Plan {
     bool deploy_objects = false;
+    std::vector<std::string> objects;   // the ones to write, in the order of the assets
+    std::string mkfm_by_hand;           // the step left when MKFM must not run now
     bool create_function_group = false;
     bool run_mkfm = false;
     bool run_setup_class = false;
@@ -160,6 +175,13 @@ Plan MakePlan(const Diagnosis &d, const Options &o);
 // What the output of ZCL_ERPL_REV_DIAG says, with `destination` the server
 // asked about: probe_present, destination_ok, lists_servers, functions, servers.
 void ReadProbe(const std::string &output, const std::string &destination, Diagnosis &d);
+
+// Is the source in SAP the one of this program? CR, trailing blanks and empty
+// lines at the end do not count, nor do the values setup renders into an object.
+bool SameSource(std::string_view name, const std::string &ours, const std::string &theirs);
+
+// The release named in the source of ZCL_ERPL_REV_DIAG, "" if it names none.
+std::string ReleaseOf(const std::string &diag_source);
 
 // erpl-rev-basis-handout.md, with the name for another server than ERPL_REV.
 std::string HandoutName(const std::string &destination);
