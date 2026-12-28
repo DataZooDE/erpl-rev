@@ -8,8 +8,19 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <sstream>
+
+#include "abap_assets.hpp"
 #include "abap_skeletons.hpp"
+#include "adt.hpp"
+#include "json_util.hpp"
 #include "sap_setup.hpp"
+#include "temp_path.hpp"
 
 using namespace erpl_rev::setup;
 using Catch::Matchers::ContainsSubstring;
@@ -90,6 +101,7 @@ TEST_CASE("a missing probe class forces a deployment even when other objects exi
     // prove a round trip using a class it had never deployed.
     Diagnosis d = HealthyDiagnosis();
     d.probe_present = d.lists_servers = false;   // a missing probe lists nothing
+    d.missing = {"ZCL_ERPL_REV_DIAG"};
     d.destination_ok = false;
     const Plan p = MakePlan(d, DefaultOptions());
 
@@ -541,7 +553,9 @@ TEST_CASE("plain setup gives older ABAP the objects first and then asks it", "[s
         Options o = DefaultOptions();
         for (const bool given : {false, true}) {
             o.program_set = given;
-            const Plan p = MakePlan(Seen(answer, "ERPL_REV"), o);
+            Diagnosis d = Seen(answer, "ERPL_REV");
+            d.differ = {"ZCL_ERPL_REV_DIAG"};
+            const Plan p = MakePlan(d, o);
             CHECK(p.deploy_objects);
             CHECK(p.ask_again);
             CHECK_FALSE(p.create_function_group);
@@ -654,3 +668,390 @@ TEST_CASE("a taken program id is refused wherever it comes from", "[setup][desti
     // Nothing is written: an ERPL_REV that is there stays, and nothing stops.
     CHECK(MakePlan(Seen(two, "ERPL_REV"), o).blocked.empty());
 }
+
+// ---------------------------------------------------------------------------
+// Upgrades: the objects in SAP against the ones in the program.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+std::string Text(const char *name) { return std::string(erpl_rev::abap::Find(name)->text); }
+
+std::string With(std::string s, const std::string &from, const std::string &to) {
+    const auto at = s.find(from);
+    REQUIRE(at != std::string::npos);
+    return s.replace(at, from.size(), to);
+}
+
+// A complete and working system whose objects were written by `release`.
+Diagnosis Upgradable(std::vector<std::string> differ, const std::string &release = "") {
+    Diagnosis d = Seen(Probe(ServerLine("ERPL_REV"), 1), "ERPL_REV");
+    d.differ = std::move(differ);
+    d.release = release;
+    return d;
+}
+
+Options Release(const std::string &v, Options o = DefaultOptions()) {
+    o.version = v;
+    return o;
+}
+
+using Names = std::vector<std::string>;
+
+} // namespace
+
+TEST_CASE("the same source: line ends and rendered values do not count", "[setup][upgrade]") {
+    const std::string util = Text("ZCL_ERPL_REV_UTIL");
+    std::string crlf;
+    for (char c : util) crlf += c == '\n' ? std::string("  \r\n") : std::string(1, c);
+    CHECK(SameSource("ZCL_ERPL_REV_UTIL", util, crlf + "\r\n\r\n"));
+    CHECK_FALSE(SameSource("ZCL_ERPL_REV_UTIL", util, util + "\" one more line\n"));
+    CHECK_FALSE(SameSource("ZCL_ERPL_REV_UTIL", util, With(util, "CLASS", " CLASS")));
+
+    const std::string setup = Text("ZCL_ERPL_REV_SETUP");
+    const std::string other = With(With(setup, "program = 'ERPL_REV'", "program = 'MINE'"),
+                                   "'sapgw00'", "'sapgw42'");
+    CHECK(SameSource("ZCL_ERPL_REV_SETUP", setup, other));
+    CHECK_FALSE(SameSource("ZCL_ERPL_REV_SETUP", setup,
+                           With(other, "method = 'R'", "method = 'S'")));
+
+    const std::string diag = Text("ZCL_ERPL_REV_DIAG");
+    CHECK(SameSource("ZCL_ERPL_REV_DIAG", diag,
+                     With(diag, "abap version=unknown", "abap version=2026.12.29")));
+    // A class without the line is from before.
+    CHECK_FALSE(SameSource("ZCL_ERPL_REV_DIAG", diag,
+                           With(diag, "out->write( |abap version=unknown| ).", "")));
+}
+
+TEST_CASE("the raw probe claims no release", "[setup][upgrade]") {
+    const std::string diag = Text("ZCL_ERPL_REV_DIAG");
+    CHECK_THAT(diag, ContainsSubstring("out->write( |abap version=unknown| )."));
+    CHECK(ReleaseOf(diag).empty());
+    CHECK(ReleaseOf(With(diag, "version=unknown", "version=2026.9.26.1")) == "2026.9.26.1");
+    CHECK(ReleaseOf("").empty());
+}
+
+TEST_CASE("setup writes only what differs or is missing, in asset order", "[setup][upgrade]") {
+    Diagnosis d = Upgradable({"ZCL_ERPL_REV_CDC", "ZCL_ERPL_REV_UTIL"});
+    d.missing = {"ZCL_ERPL_REV_DELTA"};
+    const Plan p = MakePlan(d, DefaultOptions());
+    CHECK(p.blocked.empty());
+    CHECK(p.deploy_objects);
+    CHECK(p.objects == Names{"ZCL_ERPL_REV_UTIL", "ZCL_ERPL_REV_DELTA", "ZCL_ERPL_REV_CDC"});
+    CHECK_FALSE(p.ask_again);
+    CHECK_FALSE(p.run_mkfm);
+    CHECK_FALSE(p.run_setup_class);
+    CHECK_FALSE(p.nothing_to_do);
+
+    const Plan none = MakePlan(Upgradable({}), DefaultOptions());
+    CHECK(none.nothing_to_do);
+    CHECK(none.objects.empty());
+}
+
+TEST_CASE("a release stamps the probe when it writes anything", "[setup][upgrade]") {
+    const Diagnosis d = Upgradable({"ZCL_ERPL_REV_UTIL"}, "2026.12.28");
+    CHECK(MakePlan(d, Release("2026.12.29")).objects ==
+          Names{"ZCL_ERPL_REV_UTIL", "ZCL_ERPL_REV_DIAG"});
+    // The same release, or no release: the probe stays.
+    CHECK(MakePlan(d, Release("2026.12.28")).objects == Names{"ZCL_ERPL_REV_UTIL"});
+    CHECK(MakePlan(d, Release("dev")).objects == Names{"ZCL_ERPL_REV_UTIL"});
+    // Nothing to write: not for the number alone.
+    CHECK(MakePlan(Upgradable({}, "2026.12.28"), Release("2026.12.29")).nothing_to_do);
+}
+
+TEST_CASE("an older program does not write over newer objects", "[setup][upgrade]") {
+    for (const char *newer : {"2026.12.29", "2027.1.1", "2026.12.28.1"}) {
+        INFO(newer);
+        const Plan p = MakePlan(Upgradable({"ZCL_ERPL_REV_UTIL"}, newer), Release("2026.12.28"));
+        CHECK_THAT(p.blocked, ContainsSubstring(newer) && ContainsSubstring("2026.12.28") &&
+                                  ContainsSubstring("Upgrade the program"));
+        Options second = Release("2026.12.28", SecondOptions());
+        CHECK_THAT(MakePlan(Upgradable({"ZCL_ERPL_REV_UTIL"}, newer), second).blocked,
+                   ContainsSubstring("Upgrade the program"));
+    }
+    // 2026.9 is older than 2026.12: numbers, not text.
+    CHECK(MakePlan(Upgradable({"ZCL_ERPL_REV_UTIL"}, "2026.9.26"), Release("2026.12.1"))
+              .blocked.empty());
+    // Nothing to write, nothing to refuse; a development build cannot compare.
+    CHECK(MakePlan(Upgradable({}, "2027.1.1"), Release("2026.12.28")).blocked.empty());
+    CHECK(MakePlan(Upgradable({"ZCL_ERPL_REV_UTIL"}, "2027.1.1"), Release("dev")).blocked.empty());
+}
+
+TEST_CASE("a second server never writes shared objects", "[setup][upgrade]") {
+    const auto both = Probe(ServerLine("ERPL_REV") + ServerLine("ERPL_REV_QA"), 2);
+    Diagnosis d = Seen(both, "ERPL_REV_QA");
+    CHECK(MakePlan(d, SecondOptions()).nothing_to_do);
+    for (auto *list : {&d.differ, &d.missing}) {
+        *list = {"ZCL_ERPL_REV_CDC"};
+        const Plan p = MakePlan(d, SecondOptions());
+        CHECK_THAT(p.blocked, ContainsSubstring("run plain `erpl-rev setup` once"));
+        CHECK_FALSE(p.deploy_objects);
+        list->clear();
+    }
+}
+
+TEST_CASE("an object that could not be read is not written", "[setup][upgrade]") {
+    Diagnosis d = Upgradable({"ZCL_ERPL_REV_UTIL"});
+    d.unread = {"ZCL_ERPL_REV_DIAG"};
+    d.unread_why = "no authorisation";
+    const Plan p = MakePlan(d, DefaultOptions());
+    CHECK_THAT(p.blocked, ContainsSubstring("ZCL_ERPL_REV_DIAG") &&
+                              ContainsSubstring("no authorisation"));
+    // A second server writes no shared object anyway.
+    Diagnosis two = Seen(Probe(ServerLine("ERPL_REV"), 1), "ERPL_REV_QA");
+    two.unread = d.unread;
+    const Plan q = MakePlan(two, SecondOptions());
+    CHECK(q.blocked.empty());
+    CHECK(q.create_destination);
+    CHECK_FALSE(q.deploy_objects);
+}
+
+TEST_CASE("a changed MKFM runs again, unless another server is there", "[setup][upgrade]") {
+    const Plan p = MakePlan(Upgradable({"ZCL_ERPL_REV_MKFM"}), DefaultOptions());
+    CHECK(p.run_mkfm);
+    CHECK(p.create_function_group);
+    CHECK(p.mkfm_by_hand.empty());
+
+    Diagnosis two = Seen(Probe(ServerLine("ERPL_REV") + ServerLine("ERPL_REV_QA"), 2), "ERPL_REV");
+    two.differ = {"ZCL_ERPL_REV_MKFM"};
+    const Plan q = MakePlan(two, DefaultOptions());
+    CHECK(q.objects == Names{"ZCL_ERPL_REV_MKFM"});
+    CHECK_FALSE(q.run_mkfm);
+    CHECK_THAT(q.mkfm_by_hand, ContainsSubstring("ZCL_ERPL_REV_MKFM"));
+    CHECK(HasStepContaining(q, q.mkfm_by_hand));
+
+    // The second plan of one run: the objects are written, the change is remembered.
+    Diagnosis after = Upgradable({});
+    after.mkfm_changed = true;
+    CHECK(MakePlan(after, DefaultOptions()).run_mkfm);
+}
+
+// ---------------------------------------------------------------------------
+// The whole of doctor and setup, against a stand-in for erpl-adt: a script that
+// answers from files and notes every call. POSIX only.
+// ---------------------------------------------------------------------------
+#ifndef _WIN32
+
+namespace {
+
+namespace fs = std::filesystem;
+
+std::string Slurp(const fs::path &p) {
+    std::ifstream in(p, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+
+struct StandIn {
+    fs::path dir = erpl_rev_test::TmpDbPath("adt") + ".d";
+    fs::path was = fs::current_path();
+    std::vector<std::pair<std::string, std::string>> env;
+
+    StandIn() {
+        fs::create_directories(dir / "sap");
+        fs::create_directories(dir / "run");
+        std::ofstream(dir / "erpl-adt") << R"SH(#!/bin/sh
+d=$(dirname "$0")
+[ "$1" = --version ] && { echo "erpl-adt 0.0.0"; exit 0; }
+while [ "${1#--}" != "$1" ]; do shift 2; done
+echo "$*" >> "$d/calls.log"
+case "$1 $2" in
+  "search "*) [ -f "$d/sap/ZCL_ERPL_REV_UTIL" ] && echo ZCL_ERPL_REV_UTIL; exit 0 ;;
+  "source read")
+    [ -f "$d/sap/$3.fail" ] && { echo '{"error":{"category":"authorization","message":"not allowed","exit_code":1}}'; exit 1; }
+    [ -f "$d/sap/$3" ] || { echo '{"error":{"category":"not_found","message":"Object not found","exit_code":2}}'; exit 2; }
+    cat "$d/sap/$3" ;;
+  "source write")
+    n=$3
+    while [ "$1" != --file ]; do shift; done
+    cp "$2" "$d/written_$n"; echo Activated ;;
+  "object run") cat "$d/run/$3" ;;
+esac
+)SH";
+        fs::permissions(dir / "erpl-adt", fs::perms::owner_all);
+        // No config file and no variable of the machine that runs the tests.
+        for (const char *name : {"XDG_CONFIG_HOME", "ERPL_REV_DESTINATION", "ERPL_REV_PROGRAM_ID",
+                                 "ERPL_REV_PACKAGE", "ERPL_REV_TUNNEL_SECRET", "ERPL_REV_GWSERV"}) {
+            const char *v = std::getenv(name);
+            env.emplace_back(name, v ? v : "");
+            unsetenv(name);
+        }
+        setenv("XDG_CONFIG_HOME", dir.c_str(), 1);
+        // The gateway check connects for real: port 1 is closed. Not a flag, because
+        // --gwserv asks setup to change the destination.
+        setenv("ERPL_REV_GWSERV", "1", 1);
+        fs::current_path(dir);   // setup writes its handout here
+        erpl_rev::adt::SetToolPath((dir / "erpl-adt").string());
+        for (const auto &a : erpl_rev::abap::ProductionAssets())
+            Has(std::string(a.name), std::string(a.text));
+        Answer(Probe(ServerLine("ERPL_REV"), 1, static_cast<int>(FunctionModuleNames().size())));
+    }
+    ~StandIn() {
+        erpl_rev::adt::SetToolPath("");
+        unsetenv("XDG_CONFIG_HOME");
+        unsetenv("ERPL_REV_GWSERV");
+        for (const auto &[name, v] : env)
+            if (!v.empty()) setenv(name.c_str(), v.c_str(), 1);
+        std::error_code ec;
+        fs::current_path(was, ec);
+        fs::remove_all(dir, ec);
+    }
+
+    void Has(const std::string &name, const std::string &source) const {
+        std::ofstream(dir / "sap" / name, std::ios::trunc)
+            << "{\"source\":" << erpl_rev::json::QuoteString(source) << "}\n";
+    }
+    void Answer(const std::string &probe) const {
+        std::ofstream(dir / "run" / "ZCL_ERPL_REV_DIAG", std::ios::trunc) << probe;
+    }
+    Options Args() const {
+        Options o;
+        o.host = o.gwhost = "127.0.0.1";
+        o.port = "1";
+        o.user = "nobody";
+        o.password = "none";
+        o.host_set = o.port_set = o.user_set = o.password_set = true;
+        o.gwhost_set = true;
+        o.non_interactive = true;
+        return o;
+    }
+    // The calls that change something: everything but reading.
+    std::vector<std::string> Writes() const {
+        std::istringstream in(Slurp(dir / "calls.log"));
+        std::vector<std::string> out;
+        for (std::string line; std::getline(in, line);) {
+            std::istringstream words(line);
+            std::string a, b, c, type, flag, name;
+            words >> a >> b >> c >> type >> flag >> name;   // object create --type T --name N
+            if (a == "source" && b == "write") out.push_back("write " + c);
+            if (a == "object" && b == "create") out.push_back("create " + name);
+            if (a == "object" && b == "run" && c != "ZCL_ERPL_REV_DIAG") out.push_back("run " + c);
+        }
+        return out;
+    }
+};
+
+struct Said { int code; std::string out; };
+
+Said Call(int (*command)(Options), const Options &o) {
+    std::ostringstream out;
+    auto *was = std::cout.rdbuf(out.rdbuf());
+    const int code = command(o);
+    std::cout.rdbuf(was);
+    return {code, out.str()};
+}
+
+} // namespace
+
+TEST_CASE("doctor says which objects are of another version", "[setup][upgrade][standin]") {
+    StandIn sap;
+    Said r = Call(RunDoctor, sap.Args());
+    CHECK_THAT(r.out, ContainsSubstring("all 14 are those of this program"));
+
+    sap.Has("ZCL_ERPL_REV_UTIL", "old\n");
+    sap.Has("ZCL_ERPL_REV_CDC", "old\n");
+    fs::remove(sap.dir / "sap" / "Z_ERPL_REV_SQL");
+    r = Call(RunDoctor, sap.Args());
+    INFO(r.out);
+    CHECK_THAT(r.out, ContainsSubstring("[ warn ] erpl-rev ABAP objects deployed") &&
+                          ContainsSubstring("2 of another version: ZCL_ERPL_REV_UTIL, "
+                                            "ZCL_ERPL_REV_CDC") &&
+                          ContainsSubstring("1 missing: Z_ERPL_REV_SQL") &&
+                          ContainsSubstring("plain `erpl-rev setup`"));
+    CHECK(sap.Writes().empty());
+    CHECK_THAT(Slurp(sap.dir / "calls.log"),
+               ContainsSubstring("source read ZIF_ERPL_REV_PROGRESS --type INTF") &&
+                   ContainsSubstring("source read ZCL_ERPL_REV_UTIL --json"));
+}
+
+TEST_CASE("setup writes the objects that differ and nothing else", "[setup][upgrade][standin]") {
+    StandIn sap;
+    sap.Has("ZCL_ERPL_REV_CDC", "old\n");
+    sap.Has("ZCL_ERPL_REV_UTIL", "old\n");
+    sap.Has("ZCL_ERPL_REV_DIAG",
+            With(Text("ZCL_ERPL_REV_DIAG"), "version=unknown", "version=2026.12.28"));
+    Options o = sap.Args();
+    o.version = "2026.12.29";
+    o.dry_run = true;
+    Said r = Call(RunSetup, o);
+    INFO(r.out);
+    CHECK(r.code == 0);
+    CHECK_THAT(r.out, ContainsSubstring("deploy 3 ABAP objects into $TMP: ZCL_ERPL_REV_UTIL, "
+                                        "ZCL_ERPL_REV_CDC, ZCL_ERPL_REV_DIAG"));
+    CHECK(sap.Writes().empty());
+
+    o.dry_run = false;
+    o.assume_yes = true;
+    r = Call(RunSetup, o);
+    INFO(r.out);
+    CHECK(sap.Writes() == Names{"create ZCL_ERPL_REV_UTIL", "write ZCL_ERPL_REV_UTIL",
+                                "create ZCL_ERPL_REV_CDC", "write ZCL_ERPL_REV_CDC",
+                                "create ZCL_ERPL_REV_DIAG", "write ZCL_ERPL_REV_DIAG"});
+    CHECK(ReleaseOf(Slurp(sap.dir / "written_ZCL_ERPL_REV_DIAG")) == "2026.12.29");
+}
+
+TEST_CASE("setup with equal objects does nothing", "[setup][upgrade][standin]") {
+    StandIn sap;
+    Options o = sap.Args();
+    o.assume_yes = true;
+    const Said r = Call(RunSetup, o);
+    INFO(r.out);
+    CHECK(r.code == 0);
+    CHECK_THAT(r.out, ContainsSubstring("nothing — the SAP side is already set up."));
+    CHECK(sap.Writes().empty());
+}
+
+TEST_CASE("setup refuses newer objects, unread ones and a second server's",
+          "[setup][upgrade][standin]") {
+    StandIn sap;
+    sap.Has("ZCL_ERPL_REV_UTIL", "new\n");
+    Options o = sap.Args();
+    o.assume_yes = true;
+
+    sap.Has("ZCL_ERPL_REV_DIAG",
+            With(Text("ZCL_ERPL_REV_DIAG"), "version=unknown", "version=2027.1.1"));
+    o.version = "2026.12.29";
+    Said r = Call(RunSetup, o);
+    CHECK(r.code == 2);
+    CHECK_THAT(r.out, ContainsSubstring("Upgrade the program to 2027.1.1"));
+    CHECK_THAT(r.out, ContainsSubstring("newer than this program"));   // the check above it
+
+    Options second = o;
+    second.destination = "ERPL_REV_QA";
+    second.version = "2027.1.1";
+    r = Call(RunSetup, second);
+    CHECK(r.code == 2);
+    CHECK_THAT(r.out, ContainsSubstring("run plain `erpl-rev setup` once"));
+
+    o.version = "2027.1.1";
+    std::ofstream(sap.dir / "sap" / "ZCL_ERPL_REV_DELTA.fail") << "x";
+    r = Call(RunSetup, o);
+    CHECK(r.code == 2);
+    CHECK_THAT(r.out, ContainsSubstring("Could not read ZCL_ERPL_REV_DELTA") &&
+                          ContainsSubstring("not allowed"));
+    CHECK(sap.Writes().empty());
+}
+
+TEST_CASE("objects from before the server list: write, ask, run MKFM", "[setup][upgrade][standin]") {
+    StandIn sap;
+    sap.Has("ZCL_ERPL_REV_MKFM", "old\n");
+    sap.Has("ZCL_ERPL_REV_DIAG", "old\n");
+    // The old probe lists nothing until it is written again.
+    sap.Answer("resp=[PONG from erpl-rev: hi]\n");
+    std::ofstream(sap.dir / "new_probe")
+        << Probe(ServerLine("ERPL_REV"), 1, static_cast<int>(FunctionModuleNames().size()));
+    std::string script = Slurp(sap.dir / "erpl-adt");
+    std::ofstream(sap.dir / "erpl-adt", std::ios::trunc)
+        << With(script, "echo Activated", "cp \"$d/new_probe\" \"$d/run/ZCL_ERPL_REV_DIAG\"; echo Activated");
+    std::ofstream mkfm(sap.dir / "run" / "ZCL_ERPL_REV_MKFM");
+    for (const auto &n : FunctionModuleNames()) mkfm << n << " tfdir subrc=0 fmode=R\n";
+    mkfm.close();
+
+    Options o = sap.Args();
+    o.assume_yes = true;
+    const Said r = Call(RunSetup, o);
+    INFO(r.out);
+    CHECK(sap.Writes() == Names{"create ZCL_ERPL_REV_MKFM", "write ZCL_ERPL_REV_MKFM",
+                                "create ZCL_ERPL_REV_DIAG", "write ZCL_ERPL_REV_DIAG",
+                                "create ZERPL_REV", "run ZCL_ERPL_REV_MKFM"});
+}
+#endif

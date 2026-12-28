@@ -11,6 +11,7 @@
 #include "abap_skeletons.hpp"
 #include "adt.hpp"
 #include "cli_common.hpp"
+#include "json_util.hpp"
 #include "tunnel.hpp"
 
 #include <algorithm>
@@ -159,6 +160,35 @@ bool Answers(const ServerSeen &s) {
                          (s.says == "-" && s.name == cli::kDefaultDestination));
 }
 
+bool In(const std::vector<std::string> &list, std::string_view name) {
+    return std::find(list.begin(), list.end(), name) != list.end();
+}
+
+std::string Listed(const std::vector<std::string> &names) {
+    std::string out;
+    for (const auto &n : names) out += (out.empty() ? "" : ", ") + n;
+    return out;
+}
+
+// A release is numbers and dots, like 2026.12.28. "dev" and "unknown" are not.
+bool IsRelease(const std::string &v) {
+    return !v.empty() && std::isdigit(static_cast<unsigned char>(v.front())) &&
+           v.find_first_not_of("0123456789.") == std::string::npos;
+}
+
+// Both are releases and `a` is the later one; compared number by number.
+bool Newer(const std::string &a, const std::string &b) {
+    if (!IsRelease(a) || !IsRelease(b)) return false;
+    auto numbers = [](const std::string &v) {
+        std::vector<long> out;
+        std::istringstream in(v);
+        for (std::string part; std::getline(in, part, '.');)
+            out.push_back(std::atol(part.c_str()));
+        return out;
+    };
+    return numbers(a) > numbers(b);
+}
+
 } // namespace
 
 void ReadProbe(const std::string &output, const std::string &destination, Diagnosis &d) {
@@ -200,6 +230,39 @@ void ReadProbe(const std::string &output, const std::string &destination, Diagno
     } else {
         d.destination_ok = !Second(destination) && output.find("PONG") != std::string::npos;
     }
+}
+
+bool SameSource(std::string_view name, const std::string &ours, const std::string &theirs) {
+    // What setup renders into an object is not a difference: cut it out.
+    std::vector<std::pair<std::string, char>> rendered;
+    if (name == "ZCL_ERPL_REV_SETUP") rendered = {{"program = '", '\''}, {"gwservice = '", '\''}};
+    if (name == "ZCL_ERPL_REV_DIAG") rendered = {{"abap version=", '|'}};
+    auto plain = [&](const std::string &source) {
+        std::string out;
+        std::istringstream in(source);
+        for (std::string line; std::getline(in, line);) {
+            line.erase(line.find_last_not_of(" \t\r") + 1);
+            for (const auto &[before, end] : rendered) {
+                const auto at = line.find(before);
+                if (at == std::string::npos) continue;
+                const auto from = at + before.size(), to = line.find(end, from);
+                if (to != std::string::npos) line.erase(from, to - from);
+            }
+            out += line + "\n";
+        }
+        out.erase(out.find_last_not_of('\n') + 1);
+        return out;
+    };
+    return plain(ours) == plain(theirs);
+}
+
+std::string ReleaseOf(const std::string &diag_source) {
+    const std::string before = "|abap version=";
+    const auto at = diag_source.find(before);
+    if (at == std::string::npos) return {};
+    const auto from = at + before.size();
+    const std::string v = diag_source.substr(from, diag_source.find('|', from) - from);
+    return IsRelease(v) ? v : "";
 }
 
 std::string HandoutName(const std::string &destination) {
@@ -291,7 +354,69 @@ bool Diagnosis::AnyFailed() const {
 
 namespace {
 
-Diagnosis Diagnose(const Options &o) {
+// Read every object setup writes and sort it: missing, different, not readable.
+// Only "not found" means missing; a failed read says nothing about the object.
+void CompareObjects(const adt::Conn &conn, Diagnosis &d) {
+    for (const auto &a : abap::ProductionAssets()) {
+        const std::string name(a.name);
+        std::vector<std::string> args{"source", "read", name};
+        if (!a.src_type.empty()) {
+            args.push_back("--type");
+            args.push_back(std::string(a.src_type));
+        }
+        args.push_back("--json");   // warnings on stderr cannot get into the source
+        const auto r = adt::Run(conn, args);
+        const auto at = r.output.find("{\"source\":");
+        if (r.ok() && at != std::string::npos) {
+            try {
+                const auto row = json::ParseRows(
+                    "[" + r.output.substr(at, r.output.find('\n', at) - at) + "]");
+                const std::string &source = row.at(0).at(0).value;
+                if (name == "ZCL_ERPL_REV_DIAG") d.release = ReleaseOf(source);
+                if (!SameSource(a.name, std::string(a.text), source)) d.differ.push_back(name);
+                continue;
+            } catch (const std::exception &) {   // cut off: not read
+            }
+        } else if (r.exit_code == 2 &&
+                   r.output.find("\"category\":\"not_found\"") != std::string::npos) {
+            d.missing.push_back(name);
+            continue;
+        }
+        d.unread.push_back(name);
+        if (d.unread_why.empty()) d.unread_why = r.output.substr(0, 300);
+    }
+}
+
+// The one line about the ABAP objects, once they were compared.
+Check ObjectsCheck(const Diagnosis &d, const std::string &version) {
+    Check c{"sap.objects", "erpl-rev ABAP objects deployed", "", "", Status::Ok};
+    if (!d.unread.empty()) {
+        c.status = Status::Unknown;
+        c.detail = "could not read " + Listed(d.unread) + ": " + d.unread_why;
+        c.remedy = "Check the network and that the user may display these objects.";
+        return c;
+    }
+    if (d.differ.empty() && d.missing.empty()) {
+        c.detail = "all " + std::to_string(abap::ProductionAssets().size()) +
+                   " are those of this program";
+        return c;
+    }
+    c.status = Status::Warn;
+    if (!d.differ.empty())
+        c.detail = std::to_string(d.differ.size()) + " of another version: " + Listed(d.differ);
+    if (!d.missing.empty())
+        c.detail += (c.detail.empty() ? "" : "; ") + std::to_string(d.missing.size()) +
+                    " missing: " + Listed(d.missing);
+    c.remedy = "Run plain `erpl-rev setup`.";
+    if (Newer(d.release, version)) {
+        c.detail += "; SAP has release " + d.release + ", newer than this program (" + version + ")";
+        c.remedy = "Upgrade the program to " + d.release + " or later.";
+    }
+    return c;
+}
+
+// `compare` reads every object, which takes a while; the first diagnosis of a run does.
+Diagnosis Diagnose(const Options &o, bool compare) {
     Diagnosis d;
     auto add = [&](std::string id, std::string title, Status st, std::string detail,
                    std::string remedy = "") {
@@ -337,16 +462,19 @@ Diagnosis Diagnose(const Options &o) {
             "skipped: no erpl-adt");
     }
 
-    // 3. Are the ABAP objects there? One representative object per layer, rather
-    //    than all of them -- a partial deployment is repaired by re-running
-    //    setup, which is idempotent, so the useful question is "any" not "all".
+    // 3. Are the ABAP objects there, and are they the ones of this program?
+    //    ZCL_ERPL_REV_UTIL stands for "there at all"; the comparison reads each.
     if (d.adt_reachable) {
         auto r = adt::Run(conn, {"search", "ZCL_ERPL_REV_UTIL", "--max", "5"});
         d.objects_present = r.ok() && r.output.find("ZCL_ERPL_REV_UTIL") != std::string::npos;
-        add("sap.objects", "erpl-rev ABAP objects deployed",
-            d.objects_present ? Status::Ok : Status::Fail,
-            d.objects_present ? "ZCL_ERPL_REV_UTIL found" : "ZCL_ERPL_REV_UTIL not found",
-            d.objects_present ? "" : "Run `erpl-rev setup` to deploy them.");
+        if (compare) CompareObjects(conn, d);
+        if (compare && d.objects_present)
+            d.checks.push_back(ObjectsCheck(d, o.version));
+        else
+            add("sap.objects", "erpl-rev ABAP objects deployed",
+                d.objects_present ? Status::Ok : Status::Fail,
+                d.objects_present ? "ZCL_ERPL_REV_UTIL found" : "ZCL_ERPL_REV_UTIL not found",
+                d.objects_present ? "" : "Run `erpl-rev setup` to deploy them.");
     } else {
         add("sap.objects", "erpl-rev ABAP objects deployed", Status::Unknown,
             "skipped: ADT not reachable");
@@ -494,10 +622,6 @@ Plan MakePlan(const Diagnosis &d, const Options &o) {
     p.transport = o.transport;
     p.blocked = TransportConflict(p.target_package, p.transport);
 
-    // Deploy when anything is missing OR when the round-trip probe specifically
-    // is absent: checking one representative object is enough to notice a bare
-    // system, but a system deployed before the probe existed looks "present"
-    // while the one class setup needs to prove success is not there.
     const bool second = Second(o.destination);
     // The probe of this version lists the destinations; an older or a missing
     // one does not.
@@ -508,15 +632,43 @@ Plan MakePlan(const Diagnosis &d, const Options &o) {
     bool others = false;
     for (const auto &s : d.servers) others = others || s.name != NameOf(o.destination);
 
+    // What to write: what differs or is missing. A diagnosis that could not look
+    // (no ADT) lists nothing, and then a system without objects gets them all.
+    const bool all = !d.objects_present && d.differ.empty() && d.missing.empty();
+    auto wanted = [&](std::string_view name) {
+        return all || In(d.missing, name) || In(d.differ, name);
+    };
+    const auto &assets = abap::ProductionAssets();
+    // The probe says which release wrote the objects, so it goes along with them.
+    const bool stamp = IsRelease(o.version) && d.release != o.version &&
+                       std::any_of(assets.begin(), assets.end(),
+                                   [&](const abap::Asset &a) { return wanted(a.name); });
+    std::vector<std::string> write;
+    for (const auto &a : assets)
+        if (wanted(a.name) || (stamp && a.name == "ZCL_ERPL_REV_DIAG"))
+            write.emplace_back(a.name);
+    // MKFM changed: the modules it made before may have an old signature.
+    const bool mkfm_changed = d.mkfm_changed || In(d.differ, "ZCL_ERPL_REV_MKFM") ||
+                              In(d.missing, "ZCL_ERPL_REV_MKFM");
+
+    if (p.blocked.empty() && !d.unread.empty() && (!second || !d.objects_present))
+        p.blocked = "Could not read " + Listed(d.unread) + " from SAP, so it is not known "
+                    "whether they are current. Nothing was changed. erpl-adt says: " + d.unread_why;
+    if (p.blocked.empty() && !write.empty() && Newer(d.release, o.version))
+        p.blocked = "The ABAP objects in SAP were written by release " + d.release +
+                    ", newer than this program (" + o.version + "). Upgrade the program to " +
+                    d.release + " or later. Nothing was changed.";
+
     if (second) {
-        if (!d.objects_present) {
-            p.deploy_objects = p.create_function_group = p.run_mkfm = true;
-            p.create_destination = true;
-        } else if (older) {
+        if (!d.differ.empty() || (d.objects_present && (older || !d.missing.empty()))) {
             if (p.blocked.empty())
                 p.blocked = "The ABAP objects in SAP are older than this version, or they do not "
                             "run. All servers share them: run plain `erpl-rev setup` once, then "
                             "this again.";
+        } else if (!d.objects_present) {
+            p.objects = write;
+            p.create_function_group = p.run_mkfm = true;
+            p.create_destination = true;
         } else {
             p.create_function_group = p.run_mkfm = modules_missing;
             const ServerSeen *s = FindServer(d, o.destination);
@@ -536,13 +688,19 @@ Plan MakePlan(const Diagnosis &d, const Options &o) {
     } else if (older) {
         // Older ABAP, or a probe that failed: what is missing is not known yet.
         // Only the objects now; the new ABAP is asked for the rest.
-        p.deploy_objects = p.ask_again = true;
+        p.objects = write;
+        p.ask_again = true;
+        if (write.empty() && p.blocked.empty())
+            p.blocked = "The ABAP objects are those of this program, but ZCL_ERPL_REV_DIAG did "
+                        "not answer, so nothing else is known and nothing was changed. Run it in "
+                        "SAP to see why.";
     } else if (!d.objects_present) {
-        p.deploy_objects = true;
+        p.objects = write;
         p.create_function_group = true;
         p.run_mkfm = true;
         p.run_setup_class = true;
     } else {
+        p.objects = write;
         // An existing ERPL_REV is changed only with --program-id or --gwserv.
         const ServerSeen *own = FindServer(d, cli::kDefaultDestination);
         const bool there = own && OptionOf(own->opts, "H") == "%%RFCSERVER%%";
@@ -566,7 +724,19 @@ Plan MakePlan(const Diagnosis &d, const Options &o) {
                 ") than the ones resolved here (" + o.program_id + ", " + GwService(o.gwserv) +
                 "). setup changes an existing ERPL_REV only with --program-id or --gwserv.");
         }
+        if (mkfm_changed && !others) {
+            p.create_function_group = p.run_mkfm = true;
+        } else if (mkfm_changed && !p.run_mkfm) {
+            p.mkfm_by_hand =
+                "ZCL_ERPL_REV_MKFM changed, so the Z_DUCKDB_* function modules may have an old "
+                "signature. setup does not run it while another server is there: stop the "
+                "servers, then run `erpl-adt object run ZCL_ERPL_REV_MKFM`.";
+            p.manual_steps.push_back(p.mkfm_by_hand);
+        }
     }
+    p.deploy_objects = !p.objects.empty();
+    // A deploy of the setup class renders it anyway.
+    if (In(p.objects, "ZCL_ERPL_REV_SETUP")) p.refresh_setup_class = false;
 
     // Two servers under one program ID share the calls of both destinations.
     // Checked whenever a destination is written, wherever the value comes from.
@@ -978,7 +1148,7 @@ int RunDoctor(Options o) {
         std::fprintf(stderr, "erpl-rev doctor: %s\n", bad.c_str());
         return 2;
     }
-    const Diagnosis d = Diagnose(o);
+    const Diagnosis d = Diagnose(o, true);
     if (o.json) PrintJson(d);
     else {
         PrintReport(d);
@@ -1012,6 +1182,8 @@ std::filesystem::path Materialise(const abap::Asset &a, const Options &o,
     // ZCL_ERPL_REV_SETUP belongs to ERPL_REV: another server never renders its
     // program id into it.
     if (!Second(o.destination) && o.program_id != "ERPL_REV") sub("program = 'ERPL_REV'", "program = '" + o.program_id + "'");
+    // The release goes into the probe; a development build claims none.
+    if (IsRelease(o.version)) sub("abap version=unknown", "abap version=" + o.version);
 
     const auto path = dir / a.file;
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
@@ -1070,7 +1242,7 @@ int RunSetup(Options o) {
     }
 
     std::cout << "Diagnosing " << o.host << ":" << o.port << " (client " << o.client << ")…\n";
-    Diagnosis d = Diagnose(o);
+    Diagnosis d = Diagnose(o, true);
     PrintReport(d);
 
     // Asked before the plan is printed, because the answer changes the reginfo
@@ -1092,11 +1264,17 @@ int RunSetup(Options o) {
         const std::string on_request =
             p.transport.empty() ? "" : " on request " + p.transport;
         if (p.deploy_objects)
-            std::cout << "  · deploy " << abap::ProductionAssets().size()
-                      << " ABAP objects into " << p.target_package << on_request << "\n";
+            std::cout << "  · deploy " << p.objects.size() << " ABAP objects into "
+                      << p.target_package << on_request << ": " << Listed(p.objects) << "\n";
+        if (p.deploy_objects && IsRelease(d.release) && !IsRelease(o.version))
+            std::cout << "  ! SAP has the objects of release " << d.release << ". This program is "
+                         "a development build and cannot tell which is newer.\n";
         if (p.ask_again)
             std::cout << "  · then ask the new ABAP, and create only what is missing "
                          "(function modules, destination ERPL_REV)\n";
+        if (p.ask_again && In(d.differ, "ZCL_ERPL_REV_MKFM"))
+            std::cout << "  · and run ZCL_ERPL_REV_MKFM again, it changed (not while another "
+                         "server is there)\n";
         if (p.create_function_group)
             std::cout << "  · create function group ZERPL_REV in " << p.target_package
                       << on_request << "\n";
@@ -1177,6 +1355,7 @@ int RunSetup(Options o) {
         // depends on it, and the worker report precedes the replicate report which
         // SUBMITs it. deploy-abap.sh learned each of these the hard way.
         for (const auto &a : abap::ProductionAssets()) {
+            if (!In(p.objects, a.name)) continue;
             const auto file = Materialise(a, o, tmp);
             adt::CreateObject(conn, std::string(a.adt_type), std::string(a.name),
                               p.target_package, std::string(a.description), p.transport);
@@ -1192,7 +1371,10 @@ int RunSetup(Options o) {
     }
     if (p.ask_again) {
         // Once: the ABAP that is there now says what is missing.
-        d = Diagnose(o);
+        const bool mkfm_changed = In(d.differ, "ZCL_ERPL_REV_MKFM") ||
+                                  In(d.missing, "ZCL_ERPL_REV_MKFM");
+        d = Diagnose(o, false);
+        d.mkfm_changed = mkfm_changed;
         p = MakePlan(d, o);
         p.deploy_objects = false;
         if (!d.lists_servers) {
@@ -1205,6 +1387,7 @@ int RunSetup(Options o) {
             failures++;
             p = Plan{};
         }
+        if (!p.mkfm_by_hand.empty()) std::cout << "  ! " << p.mkfm_by_hand << "\n";
     }
     if (p.create_function_group) {
         // Must exist before MKFM: RS_FUNCTIONMODULE_INSERT fails with
@@ -1274,7 +1457,7 @@ int RunSetup(Options o) {
     }
 
     // --- the handout, always -----------------------------------------------
-    Diagnosis after = Diagnose(o);
+    Diagnosis after = Diagnose(o, false);
     const std::string handout = RenderBasisHandout(after, o, server_host);
     const auto hp = std::filesystem::current_path(ec) / HandoutName(o.destination);
     { std::ofstream h(hp, std::ios::trunc); h << handout; }

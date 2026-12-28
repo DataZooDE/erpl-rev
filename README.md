@@ -181,7 +181,11 @@ server is not running, or if the gateway has not been told to accept the
 registration.
 ```
 
-**That is not a failure.** It also writes `erpl-rev-basis-handout.md`. Give that to
+**That is not a failure.** After an upgrade of erpl-rev, run `erpl-rev setup`
+again: it writes the ABAP objects that changed. (2026.12.27 and 2026.12.28 do not
+notice them, see [`upgrading.md`](docs/upgrading.md).)
+
+It also writes `erpl-rev-basis-handout.md`. Give that to
 Basis — it contains the least-privilege `reginfo` line already filled in.
 
 > **If the server will run on a different machine from the one you just typed on,
