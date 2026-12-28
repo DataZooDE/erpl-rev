@@ -147,7 +147,7 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
       IMPORTING iv_tab        TYPE csequence
       RETURNING VALUE(rt)     TYPE tt_field.
 
-    "! True if the name is a CDS entity (DDLS in TADIR), not a DDIC table/view —
+    "! True if the name is an active CDS entity, not a DDIC table/view —
     "! lets the UI reveal CDS-only fields only when the source is actually a CDS.
     CLASS-METHODS is_cds
       IMPORTING iv_name   TYPE csequence
@@ -453,6 +453,11 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
              failed     TYPE abap_bool,
            END OF ty_portion_state.
 
+    "! The DDL source that defines a CDS entity; empty if it is none.
+    CLASS-METHODS ddl_source_of
+      IMPORTING iv_entity TYPE string
+      RETURNING VALUE(rv) TYPE string.
+
     "! Submit one portion as a background job. Bumps the attempt count, so a
     "! portion that keeps aborting eventually stops being retried.
     CLASS-METHODS dispatch_portion
@@ -741,8 +746,15 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
   METHOD is_cds.
     DATA(lv_name) = to_upper( condense( CONV string( iv_name ) ) ).
     IF lv_name IS INITIAL. RETURN. ENDIF.
-    SELECT SINGLE @abap_true FROM tadir INTO @rv
-      WHERE pgmid = 'R3TR' AND object = 'DDLS' AND obj_name = @lv_name.
+    rv = xsdbool( ddl_source_of( lv_name ) IS NOT INITIAL ).
+  ENDMETHOD.
+
+  METHOD ddl_source_of.
+    " For a view entity both names are the same; a view of the older kind can
+    " come from a DDL source with another name.
+    SELECT SINGLE ddlname FROM ddldependency
+      WHERE objectname = @iv_entity AND objecttype = 'STOB' AND state = 'A'
+      INTO @rv.
   ENDMETHOD.
 
   METHOD format_fields.
@@ -1031,10 +1043,10 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
 
   METHOD record_source_def.
     DATA(lv_name) = to_upper( condense( CONV string( iv_source ) ) ).
-    IF is_cds( lv_name ) = abap_false. RETURN. ENDIF.
-    " The DDL source carries the name of its view (always so for view entities).
+    DATA(lv_ddl) = ddl_source_of( lv_name ).
+    IF lv_ddl IS INITIAL. RETURN. ENDIF.
     SELECT SINGLE source FROM ddddlsrc
-      WHERE ddlname = @lv_name AND as4local = 'A'
+      WHERE ddlname = @lv_ddl AND as4local = 'A'
       INTO @DATA(lv_text).
     IF sy-subrc <> 0. RETURN. ENDIF.
     REPLACE ALL OCCURRENCES OF `'` IN lv_text WITH `''`.

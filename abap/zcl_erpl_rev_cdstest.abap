@@ -181,6 +181,16 @@ CLASS zcl_erpl_rev_cdstest IMPLEMENTATION.
             what = 'is_cds_detection'
             detail = |cds=[{ zcl_erpl_rev_util=>is_cds( 'ZERPL_C_FLIGHTS' ) }] tab=[{ zcl_erpl_rev_util=>is_cds( 'SFLIGHT' ) }]| ).
 
+        " (7b) a view of the older kind whose DDL source has another name. SAP
+        " delivers some; without one there is nothing to test.
+        SELECT SINGLE objectname, ddlname FROM ddldependency
+          WHERE objecttype = 'STOB' AND state = 'A' AND objectname <> ddldependency~ddlname
+          INTO @DATA(ls_older).
+        IF sy-subrc = 0.
+          ok( cond = zcl_erpl_rev_util=>is_cds( ls_older-objectname ) what = 'is_cds_other_source_name'
+              detail = |entity=[{ ls_older-objectname }] source=[{ ls_older-ddlname }]| ).
+        ENDIF.
+
         " (8) a view with a join, loaded every way.
         join_view( ).
 
