@@ -212,6 +212,9 @@ the idempotent merge absorbs. The state machine guards transitions
 - **Transparent tables only.** Pool/cluster tables, views and activation-request
   (ADSO) objects are not trigger-trackable; `provision` refuses them with guidance to
   use the `SNAPSHOT` method instead.
+- **No CDS views.** A trigger would sit on a table below the view and log every row
+  of it, also the rows the view leaves out. `provision` refuses a view by name and
+  points to `SNAPSHOT` or `WATERMARK`.
 - **In-namespace by construction.** The log table, sequence and triggers are all named
   `ZCDC_*` — provisioning can never touch a SAP-owned object.
 - **DB triggers carry real cost** (write-path overhead, transport/Basis sign-off,

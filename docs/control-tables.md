@@ -38,6 +38,7 @@ existing database with no version bump.
 |---|---|---|
 | `_erpl_rev_schema_version` | migration | which binary applied what, and when |
 | `_erpl_rev_delta_state` | target | method, source, keys, watermark, safety window, cadence, load type, backoff and parking, logging, transform, validation policy, lease and `active_run_id`, APE subscription settings (`subscriber_process`, `chunk_size`, `wireformat`), spill position (`spill_batch`), release override/warning (`allow_unreleased`, `last_warning`), registered column subset (`columns`) |
+| `_erpl_rev_source_def` | spell of a view's text | `source` (the view), `definition` (its text in SAP), `fingerprint`, `first_used_ts`, `last_used_ts`; written before a run of a target and before a full load, for CDS views only. A run's time leads to the text it used |
 | `_erpl_rev_ape_spill` | spilled package | crash-recovery spill for APE_DELTA: `(target, batch_index)` keyed payloads plus the merged position |
 | `_erpl_rev_run_stats` | run | status, counts, duration, watermarks, load type, validation status, lag |
 | `_erpl_rev_cdc` | trigger target | platform, mode, log and trigger table names, position, status, shadow depth, tuning |
