@@ -232,6 +232,12 @@ TEST_CASE("the handout is filled in for the system that was diagnosed", "[setup]
     CHECK_THAT(h, ContainsSubstring("restart"));     // acl_mode needs one; say so
 }
 
+TEST_CASE("the handout names the right each load needs for its source", "[setup]") {
+    const std::string h = RenderBasisHandout(HealthyDiagnosis(), DefaultOptions(), "ingest01.corp");
+    CHECK_THAT(h, ContainsSubstring("S_TABU_NAM: ACTVT=03") && ContainsSubstring("S_TABU_DIS: ACTVT=03") &&
+                      ContainsSubstring("the user of the periodic"));
+}
+
 TEST_CASE("the handout reports failures rather than claiming success", "[setup]") {
     Diagnosis d = HealthyDiagnosis();
     d.destination_ok = false;
