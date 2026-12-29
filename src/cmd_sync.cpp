@@ -89,13 +89,23 @@ bool IsSyncMethod(const std::string &method) {
     return false;
 }
 
+bool DriverRan(const std::string &output) {
+    return !cli::LineStartingWith(output, "ERPL-DRV").empty();
+}
+
 std::string DriverErrorFromOutput(const std::string &output) {
-    const std::string key = "error=";
-    const size_t at = output.find(key);
-    if (at == std::string::npos) return {};
-    std::string err = output.substr(at + key.size());
-    while (!err.empty() && (err.back() == '\n' || err.back() == '\r')) err.pop_back();
-    return err;
+    for (const char *own : {"ERPL-DRV id=;", "ERPL-DRV error="}) {
+        const std::string line = cli::LineStartingWith(output, own);
+        if (line.empty()) continue;
+        // To the end of the output: the driver stops after this line, and a
+        // message of SAP may have several.
+        const size_t at = output.find("error=", output.find(line));
+        if (at == std::string::npos) continue;
+        std::string err = output.substr(at + 6);
+        err.erase(err.find_last_not_of("\r\n") + 1);
+        return err;
+    }
+    return {};
 }
 
 std::string UnknownFlag(const std::vector<std::string> &args, const std::string &sub) {
@@ -210,9 +220,9 @@ int ConsentGate(const Options &o, const std::string &what) {
 
 // Queue a command as data and let ZCL_ERPL_REV_CLIDRV run it.
 //
-// This is the path that needs no developer authorisation: the parameters go
-// into a DuckDB table as JSON and are read by a class that is already deployed,
-// so nothing is generated, created or deleted in SAP. Falls back to the
+// This is the path that needs no right to create or change ABAP: the parameters
+// go into a DuckDB table as JSON and are read by a class that is already
+// deployed, so nothing is generated, created or deleted in SAP. Falls back to the
 // codegen path when the driver is not there (issue #85).
 //
 // Returns the command id, or 0 if the queue could not be written.
@@ -260,6 +270,43 @@ bool CommandResult(Options &o, long long id, std::string &status,
     } catch (...) {
         return false;
     }
+}
+
+// Take a command back that no driver has claimed, so that no later run of the
+// driver executes what was reported as failed. False when it was claimed in the
+// meantime, or when the queue could not be written; `why` then says which.
+bool WithdrawCommand(Options &o, long long id, const std::string &error, std::string &why) {
+    try {
+        const auto ep = dbc::Detect(o.db_path, o.quack_url, o.quack_token, o.destination);
+        auto db = dbc::Db::Open(ep);
+        return !db.Query("UPDATE _erpl_rev_cli_cmd SET status = 'ERROR', finished_ts = now(), "
+                         "error = " + dbc::SqlLiteral(error) + " WHERE cmd_id = " +
+                         std::to_string(id) + " AND status = 'PENDING' RETURNING cmd_id")
+                    .rows.empty();
+    } catch (const std::exception &e) {
+        why = e.what();
+        return false;
+    }
+}
+
+// What to tell a person whose driver class SAP did not start. SAP's own words
+// come first: they are in the language of the user, so nothing here tries to
+// recognise them.
+std::string NotStarted(const Options &o, const std::string &output) {
+    std::string said = output.substr(0, 800);
+    said.erase(said.find_last_not_of(" \t\r\n") + 1);
+    const bool second = !o.destination.empty() && o.destination != cli::kDefaultDestination;
+    return "SAP did not start the driver class" +
+           std::string(second ? "" : " ZCL_ERPL_REV_CLIDRV") + ". " +
+           (said.empty() ? "It gave no output." : "It answered:\n  " + said) +
+           "\nIf a right is missing, " + (o.user.empty() ? "the SAP user" : o.user) +
+           " needs, beside the rights for ADT:\n" +
+           (second ? "  S_DEVELOP   ACTVT 01, 02, 03, 06 and 16, OBJTYPE CLAS, "
+                     "OBJNAME ZCL_ERPL_REV_CLI_*\n"
+                   : "  S_DEVELOP   ACTVT 03 and 16, OBJTYPE CLAS, OBJNAME ZCL_ERPL_REV_CLIDRV\n") +
+           "  S_ABPLNGVS  ACTVT 16, ABP_LNG_VS one blank (standard ABAP)\n"
+           "With --queue-only the periodic " + cli::JobName(o.destination, "DELTA") +
+           " job runs the command, and the CLI needs no right in SAP.";
 }
 
 // Deploy, run, and read back a nonce-tagged result. `out` gets the raw console
@@ -397,6 +444,34 @@ int RunViaDriver(Options &o, const std::string &verb, const std::string &params)
         std::fprintf(stderr, "erpl-rev: command %lld left no result row.\n", id);
         return 1;
     }
+    if (st.status == "PENDING") {
+        // Nothing claimed the command although the class run "succeeded".
+        const bool ran = DriverRan(r.output);
+        const std::string msg = ran ? DriverErrorFromOutput(r.output) : NotStarted(o, r.output);
+        if (msg.empty()) {
+            std::printf("Command %lld is still waiting: the driver was busy with older commands.\n"
+                        "  The next run of the driver executes it. Watch it with:\n"
+                        "    %s \"SELECT * FROM _erpl_rev_cli_cmd WHERE cmd_id = %lld\"\n",
+                        id, SqlCommand(o).c_str(), id);
+            return 3;   // queued, outcome not yet known
+        }
+        if (WithdrawCommand(o, id, msg, why)) {
+            std::fprintf(stderr, "erpl-rev: %s\nCommand %lld was taken back and will not run later.\n",
+                         msg.c_str(), id);
+            return 1;
+        }
+        if (!why.empty()) {
+            std::fprintf(stderr, "erpl-rev: %s\nCommand %lld could not be taken back (%s), so a later "
+                                 "run of the driver may execute it.\n",
+                         msg.c_str(), id, why.c_str());
+            return 1;
+        }
+        // Another driver, such as the periodic job, claimed it just now.
+        if (!AwaitCommand(read, st, std::chrono::seconds(o.timeout_s), std::chrono::seconds(1))) {
+            std::fprintf(stderr, "erpl-rev: command %lld left no result row.\n", id);
+            return 1;
+        }
+    }
     const std::string &status = st.status, &result = st.result, &error = st.error;
     if (status == "RUNNING") {
         std::printf("Command %lld is still being executed by another driver. Watch it with:\n"
@@ -405,14 +480,7 @@ int RunViaDriver(Options &o, const std::string &verb, const std::string &params)
         return 3;   // outcome not yet known
     }
     if (status != "DONE") {
-        // The row is the driver's verdict -- except when the driver never
-        // ran: a PENDING row after a successful classrun means the RFC leg
-        // failed before the driver could claim the command, and printing the
-        // row status then reports "PENDING" with zero diagnosis.
-        std::string msg = error;
-        if (msg.empty()) msg = DriverErrorFromOutput(r.output);
-        if (msg.empty()) msg = status;
-        std::fprintf(stderr, "erpl-rev: %s\n", msg.c_str());
+        std::fprintf(stderr, "erpl-rev: %s\n", (error.empty() ? status : error).c_str());
         return 1;
     }
     std::printf("%s\n", result.c_str());

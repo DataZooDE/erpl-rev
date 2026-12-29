@@ -590,6 +590,11 @@ START-OF-SELECTION.
   DATA(lv_srcfrom) = zcl_erpl_rev_util=>source_from( iv_tab = p_tab iv_params = lv_cparm ).
   SPLIT lv_where AT |{ cl_abap_char_utilities=>newline }| INTO TABLE DATA(lt_w).
   DELETE lt_w WHERE table_line IS INITIAL.
+  DATA(lv_noright) = zcl_erpl_rev_util=>check_source(
+                       iv_tab = p_tab iv_params = lv_cparm iv_where = lv_where ).
+  IF lv_noright IS NOT INITIAL.
+    WRITE: / |ERROR: { lv_noright }|. RETURN.
+  ENDIF.
   TRY.
       SELECT COUNT(*) FROM (lv_srcfrom) WHERE (lt_w) INTO @lv_total.
     CATCH cx_root.
@@ -962,6 +967,8 @@ FORM f4_nfrom ##CALLED.
   PERFORM read_screen_field USING 'P_NFROM' CHANGING lv_pat.
   REPLACE ALL OCCURRENCES OF '"' IN lv_pat WITH ''.
   DATA(lv_like) = |%{ to_upper( condense( lv_pat ) ) }%|.
+  DATA(lv_noright) = zcl_erpl_rev_util=>check_native( ).
+  IF lv_noright IS NOT INITIAL. MESSAGE lv_noright TYPE 'S'. RETURN. ENDIF.
   TYPES: BEGIN OF ty_nf, nfrom TYPE c LENGTH 130, END OF ty_nf.
   DATA lt_v TYPE STANDARD TABLE OF ty_nf.
   TRY.

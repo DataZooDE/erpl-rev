@@ -32,7 +32,8 @@ so a stop never interrupts a transaction. `status` reports the running instance,
 its tick count, and how long ago it last beat.
 
 All three go through the command queue like every other verb, so an operator
-needs no `S_DEVELOP` and no generated ABAP.
+needs no right to create ABAP, only the one to
+[start the driver class](security.md#6a-two-different-users-two-different-authorisations).
 
 ## One daemon per server
 

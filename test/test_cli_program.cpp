@@ -213,4 +213,106 @@ TEST_CASE("program: sync show prints the view text in force", "[program][cli]") 
     CHECK(p.code == 0);
     CHECK(p.out.find("in force") == std::string::npos);
 }
+
+// ---------------------------------------------------------------------------
+// The driver class, started through a stand-in for erpl-adt that finds the
+// class and answers the class run with a given console output and HTTP 200.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+struct DriverRun { Run run; std::string row; };
+
+DriverRun WithDriver(const std::string &console, std::vector<std::string> args,
+                     const std::string &meanwhile = "") {
+    Home h;
+    const auto file = h.File("d.duckdb", "ERPL_REV");
+    std::ofstream(h.dir / "console.txt") << console;
+    std::ofstream(h.dir / "erpl-adt") << "#!/bin/sh\n"
+        "case \"$*\" in\n"
+        "  *' search '*) echo ZCL_ERPL_REV_CLIDRV ;;\n"
+        "  *' object run '*) " << meanwhile << "\n cat " << Quoted((h.dir / "console.txt").string())
+        << " ;;\n  *) echo 'erpl-adt 0.0.0' ;;\nesac\n";
+    fs::permissions(h.dir / "erpl-adt", fs::perms::owner_all);
+    args.insert(args.end(), {"--yes", "--db", file, "--adt-path", (h.dir / "erpl-adt").string()});
+    DriverRun d;
+    d.run = h.Program(args);
+    erpl_rev::DuckDbBridge db(file);
+    d.row = db.Query("SELECT status, coalesce(error,'') AS error, finished_ts IS NOT NULL AS over "
+                     "FROM _erpl_rev_cli_cmd").rows.at(0);
+    return d;
+}
+
+const std::string kRefused = "You are not authorized to execute this object\n";
+
+} // namespace
+
+TEST_CASE("program: a driver that SAP does not start is reported in SAP's words", "[program][driver]") {
+    for (const std::vector<std::string> &args : std::vector<std::vector<std::string>>{
+             {"sync", "run", "t"},
+             {"sync", "create", "t", "--method", "SNAPSHOT", "--source", "T006", "--keys", "MANDT"},
+             {"replicate", "--table", "T006"}}) {
+        const DriverRun d = WithDriver(kRefused, args);
+        INFO(args[0] << ": " << d.run.out << "\n" << d.row);
+        CHECK(d.run.code == 1);
+        CHECK_THAT(d.run.out, ContainsSubstring("You are not authorized to execute this object"));
+        CHECK_THAT(d.run.out, ContainsSubstring("ZCL_ERPL_REV_CLIDRV") &&
+                                  ContainsSubstring("S_DEVELOP") &&
+                                  ContainsSubstring("S_ABPLNGVS") &&
+                                  ContainsSubstring("--queue-only"));
+        CHECK(d.run.out.find("PENDING") == std::string::npos);
+        // It failed, so no later run of the driver may execute it.
+        CHECK_THAT(d.run.out, ContainsSubstring("will not run later"));
+        CHECK_THAT(d.row, ContainsSubstring(R"("status":"ERROR")") &&
+                              ContainsSubstring("You are not authorized") &&
+                              ContainsSubstring(R"("over":true)"));
+    }
+}
+
+TEST_CASE("program: a class run without any output is not a bare PENDING", "[program][driver]") {
+    const DriverRun d = WithDriver("", {"sync", "run", "t"});
+    INFO(d.run.out << "\n" << d.row);
+    CHECK(d.run.code == 1);
+    CHECK_THAT(d.run.out, ContainsSubstring("did not start") && ContainsSubstring("no output"));
+    CHECK(d.run.out.find("PENDING") == std::string::npos);
+}
+
+TEST_CASE("program: a driver that cannot reach the server takes the command back",
+          "[program][driver]") {
+    const DriverRun d = WithDriver("ERPL-DRV count=1\nERPL-DRV id=;verb=;status=ERROR;result=;"
+                                   "error=RFC subrc=2 no connection\n", {"sync", "run", "t"});
+    INFO(d.run.out << "\n" << d.row);
+    CHECK(d.run.code == 1);
+    CHECK_THAT(d.run.out, ContainsSubstring("RFC subrc=2 no connection"));
+    CHECK(d.run.out.find("S_DEVELOP") == std::string::npos);   // the driver did start
+    CHECK_THAT(d.row, ContainsSubstring(R"("status":"ERROR")"));
+}
+
+TEST_CASE("program: a driver busy with older commands leaves this one waiting",
+          "[program][driver]") {
+    // One drain takes 20 commands. What another command says is not about this one.
+    const DriverRun d = WithDriver("ERPL-DRV count=2\n"
+                                   "ERPL-DRV id=901;verb=sync_run;status=DONE;result=x;error=\n"
+                                   "ERPL-DRV id=902;verb=sync_run;status=ERROR;result=;error=other\n",
+                                   {"sync", "run", "t"});
+    INFO(d.run.out << "\n" << d.row);
+    CHECK(d.run.code == 3);
+    CHECK_THAT(d.run.out, ContainsSubstring("still waiting"));
+    CHECK(d.run.out.find("other") == std::string::npos);
+    CHECK_THAT(d.row, ContainsSubstring(R"("status":"PENDING")"));
+}
+
+TEST_CASE("program: a refused start does not hide what the periodic job did",
+          "[program][driver]") {
+    // The periodic job ran the command before SAP answered.
+    const DriverRun d = WithDriver(
+        kRefused, {"sync", "run", "t"},
+        "DO_NOT_TRACK=1 " + Quoted(ERPL_REV_PROGRAM) + " sql --db \"$HOME/d.duckdb\" --quiet "
+        "\"UPDATE _erpl_rev_cli_cmd SET status='DONE', result='rows=7', finished_ts=now()\" "
+        ">/dev/null 2>&1");
+    INFO(d.run.out << "\n" << d.row);
+    CHECK(d.run.code == 0);
+    CHECK_THAT(d.run.out, ContainsSubstring("rows=7"));
+    CHECK_THAT(d.row, ContainsSubstring(R"("status":"DONE")"));
+}
 #endif

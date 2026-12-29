@@ -912,10 +912,15 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    zcl_erpl_rev_util=>record_source_def( ls_state-source_from ).
-
     GET TIME STAMP FIELD DATA(lv_t0).
-    CASE ls_state-method.
+    " Here for all methods: not each of them reads through replicate( ).
+    rs-error = zcl_erpl_rev_util=>check_source( ls_state-source_from ).
+    IF rs-error IS INITIAL.
+      zcl_erpl_rev_util=>record_source_def( ls_state-source_from ).
+    ENDIF.
+
+    CASE COND string( WHEN rs-error IS INITIAL THEN ls_state-method ELSE `REFUSED` ).
+      WHEN 'REFUSED'.
       WHEN 'WATERMARK'.   rs = run_watermark( is_state = ls_state iv_load_type = CONV string( iv_load_type ) ).
       WHEN 'INSERT_ONLY'. rs = run_insert_only( ls_state ).
       WHEN 'CHANGEDOC'.   rs = run_changedoc( ls_state ).

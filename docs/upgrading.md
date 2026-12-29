@@ -4,6 +4,35 @@ What changes for a system that is **already replicating**, in the order it will 
 you. If you are installing for the first time, read [`INSTALL.md`](INSTALL.md)
 instead — none of this applies to an empty system.
 
+## A driver that SAP does not start is reported, and its command taken back
+
+`sync`, `replicate` and the like start `ZCL_ERPL_REV_CLIDRV` in SAP. A user who may
+not do that saw only `erpl-rev: PENDING`. The command stayed in the queue, and a
+later run of the driver executed it. Now the CLI prints what SAP answered and which
+rights to check, and takes the command back. It does the same when the driver starts
+but cannot reach the server.
+
+- Before the upgrade, look for such commands:
+  `erpl-rev sql "SELECT * FROM _erpl_rev_cli_cmd WHERE status = 'PENDING'"`.
+- `doctor` checks the rights (`sap.driver`). For that, `setup` writes
+  `ZCL_ERPL_REV_DIAG` again. The rights are in
+  [`security.md`](security.md#6a-two-different-users-two-different-authorisations).
+
+## A load needs the right to display its source
+
+Before it reads a table or view, the ABAP side now checks whether the user of the
+load may display it: `S_TABU_NAM` or `S_TABU_DIS`, as `SE16` does. A native source
+needs `S_TABU_SQL`. The rights are in
+[`security.md`](security.md#6a-two-different-users-two-different-authorisations).
+
+**Do this before you upgrade the ABAP objects:** give these rights to each user whose
+loads run in SAP, above all the users of the `ERPL_REV_*` background jobs. Without
+them a load that worked until now fails with `… may not display <table>`, which names
+the right to add. It changes nothing in the target.
+
+The trigger tier also refuses statements from the server that are not its own. The
+ones of this and earlier releases are accepted.
+
 ## `setup` of 2026.12.27 and 2026.12.28 does not notice changed objects
 
 If SAP has the objects of 2026.12.27 or later, `setup` of these two releases says
@@ -216,7 +245,7 @@ None of these run unless you start them.
 |---|---|
 | **The daemon** | `erpl-rev daemon start` — continuous replication at a per-target cadence, in one background work process. Until you start it, the existing periodic report drives replication exactly as before. [`daemon.md`](daemon.md) |
 | **Monitoring** | `erpl-rev top` (a terminal monitor), a Prometheus text endpoint (`erpl-rev serve --metrics-port`), and an ALV report — all three read the same two views, so they cannot disagree. [`operations.md`](operations.md) |
-| **Operator verbs** | `sync set-wm`, `sync preview`, `sync validate`, `sync unpark`, `cdc status`, `cdc repair`, `mass run`, `sub` — all queued through the command table, so none of them need `S_DEVELOP`. |
+| **Operator verbs** | `sync set-wm`, `sync preview`, `sync validate`, `sync unpark`, `cdc status`, `cdc repair`, `mass run`, `sub` — all queued through the command table, so none of them need the right to create ABAP. |
 
 ## Known limits, stated plainly
 

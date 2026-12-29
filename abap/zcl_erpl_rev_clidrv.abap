@@ -342,6 +342,8 @@ CLASS zcl_erpl_rev_clidrv IMPLEMENTATION.
         DATA(lv_ms) = jstr( iv_json = iv_params iv_key = 'source' ).
         DATA(lv_pc) = jstr( iv_json = iv_params iv_key = 'part_col' ).
         DATA(lv_facts) = ``.
+        ev_error = zcl_erpl_rev_util=>check_source( lv_ms ).
+        IF ev_error IS NOT INITIAL. RETURN. ENDIF.
         IF lv_pc IS NOT INITIAL AND lv_ms IS NOT INITIAL.
           " Scalar MIN/MAX and a count -- the shape parallel replication has used
           " here for a long time. A per-value histogram would be a better input,
@@ -547,6 +549,8 @@ CLASS zcl_erpl_rev_clidrv IMPLEMENTATION.
         ENDIF.
         IF lv_vmax <= 0. lv_vmax = 1000. ENDIF.
 
+        ev_error = zcl_erpl_rev_util=>check_source( lv_vsrc ).
+        IF ev_error IS NOT INITIAL. RETURN. ENDIF.
         DATA(ls_vd) = zcl_erpl_rev_util=>describe_table( iv_tab = lv_vsrc iv_target = lv_vt ).
         IF ls_vd-error IS NOT INITIAL.
           ev_error = ls_vd-error.

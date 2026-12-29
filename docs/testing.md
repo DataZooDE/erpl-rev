@@ -72,6 +72,23 @@ See the design study (HLD + ADRs) for the rationale behind each decision.
 - **E2E on A4H** — `ZCL_ERPL_REV_REPLTEST` replicates `T006`, which has a column
   named `PRIMARY`. ABAP Unit on `ZCL_ERPL_REV_UTIL` checks the DDL text.
 
+### The driver and the rights of its user
+
+- **CLI** — Catch2 (`[driver]`, run by `make test`): the built program against a
+  stand-in for `erpl-adt` that answers as SAP does when it refuses the class.
+- **E2E on A4H** — `scripts/e2e-driver-rights.sh` (run by `make e2e`) creates an SAP
+  user with few rights, checks that the CLI and `doctor` report the refusal and that
+  the command is taken back, then grants exactly the rights of
+  [`security.md`](security.md#6a-two-different-users-two-different-authorisations)
+  and checks that they are enough. With the display right for one table it loads that
+  table, and checks that another one is refused by `replicate`, a condition,
+  `mass run`, `sync run`, `sync validate` and `cdc provision`. It removes the user and
+  its profile.
+- **The names and the statements** — ABAP Unit (`ltcl_rights` of
+  `ZCL_ERPL_REV_UTIL`): which tables a condition names, and that nothing but the
+  statements of the trigger tier reaches the database. Catch2 (`[shapes]`) checks
+  every statement the server generates against the patterns in `ZCL_ERPL_REV_CDC`.
+
 ### The APE path
 
 - **Server engine** — Catch2 (`test/test_ape_cycle.cpp`, `test/test_ape_register.cpp`,

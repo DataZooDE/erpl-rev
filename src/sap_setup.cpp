@@ -160,6 +160,13 @@ bool Answers(const ServerSeen &s) {
                          (s.says == "-" && s.name == cli::kDefaultDestination));
 }
 
+// The rights with which a user may start class `cls` through ADT.
+std::string StartRights(const std::string &cls) {
+    return "S_DEVELOP (ACTVT 03 and 16,\n"
+           "        OBJTYPE CLAS, OBJNAME " + cls + ") and S_ABPLNGVS (ACTVT 16,\n"
+           "        ABP_LNG_VS one blank), beside the rights for ADT.";
+}
+
 bool In(const std::vector<std::string> &list, std::string_view name) {
     return std::find(list.begin(), list.end(), name) != list.end();
 }
@@ -196,6 +203,15 @@ void ReadProbe(const std::string &output, const std::string &destination, Diagno
     // "the probe is not deployed" and "no destination ERPL_REV" both say "does
     // not exist"; only a probe of this version lists the destinations.
     d.probe_present = d.lists_servers || output.find("does not exist") == std::string::npos;
+    // SAP reports a refused start as ordinary output. Every probe writes subrc=
+    // or, at least, the answer of the server.
+    d.probe_refused.clear();
+    if (d.probe_present && !d.lists_servers && output.find("resp=[") == std::string::npos &&
+        cli::LineStartingWith(output, "subrc=").empty()) {
+        d.probe_refused = output.substr(0, 300);
+        d.probe_refused.erase(d.probe_refused.find_last_not_of(" \t\r\n") + 1);
+        if (d.probe_refused.empty()) d.probe_refused = "(no output)";
+    }
     const std::string fm = cli::LineStartingWith(output, "functions count=");
     if (!fm.empty()) d.functions = std::atoi(fm.c_str() + std::strlen("functions count="));
 
@@ -488,6 +504,7 @@ Diagnosis Diagnose(const Options &o, bool compare) {
     if (d.objects_present) {
         auto r = adt::RunClass(conn, "ZCL_ERPL_REV_DIAG");
         ReadProbe(r.output, o.destination, d);
+        if (!r.ok()) d.probe_refused.clear();   // no answer of the class run at all
         // "the probe is not deployed" and "the round trip failed" are different
         // findings, and calling the first a failure sends people looking at the
         // gateway when nothing has been installed yet.
@@ -498,6 +515,10 @@ Diagnosis Diagnose(const Options &o, bool compare) {
             add("sap.destination", title, Status::Unknown,
                 "probe class ZCL_ERPL_REV_DIAG is not deployed, so the round trip is untested",
                 "`erpl-rev setup` deploys it and then proves the round trip.");
+        } else if (!d.probe_refused.empty()) {
+            add("sap.destination", title, Status::Fail,
+                "SAP did not start ZCL_ERPL_REV_DIAG: " + d.probe_refused,
+                "If a right is missing: " + StartRights("ZCL_ERPL_REV_DIAG"));
         } else {
             const ServerSeen *s = FindServer(d, NameOf(o.destination));
             add("sap.destination", title, Status::Fail,
@@ -522,11 +543,29 @@ Diagnosis Diagnose(const Options &o, bool compare) {
                     "another server; rc=" + std::to_string(s.rc) + " says " + s.says);
         }
 
+        // May this user start the driver, as sync and replicate do? Asked of the
+        // probe, never tried: the driver would run whatever is in the queue. For
+        // another server the CLI starts a temporary class, so the line below counts.
+        if (!Second(o.destination)) {
+            const std::string title_drv = "may start the driver class ZCL_ERPL_REV_CLIDRV";
+            const std::string remedy =
+                "sync, replicate and the other commands that SAP executes need: " +
+                StartRights("ZCL_ERPL_REV_CLIDRV") +
+                "\n        With --queue-only they need no right: the periodic job runs them.";
+            const std::string line = cli::LineStartingWith(r.output, "driver ");
+            if (!line.empty())
+                add("sap.driver", title_drv,
+                    DriverAuthFromProbe(r.output) == Status::Ok ? Status::Ok : Status::Warn,
+                    line, remedy);
+            else if (!d.probe_refused.empty())
+                add("sap.driver", title_drv, Status::Unknown,
+                    "only ZCL_ERPL_REV_DIAG can tell, and SAP did not start it", remedy);
+        }
+
         // The probe also reports whether this user may create and activate a
         // class. Worth its own line: without it `setup` fails partway through
-        // deploying, and `sync`/`replicate` fail on every call -- and the
-        // symptom is an object-create error that names an authorisation nobody
-        // was told they needed.
+        // deploying -- and the symptom is an object-create error that names an
+        // authorisation nobody was told they needed.
         const std::string au = cli::LineStartingWith(r.output, "s_develop ");
         d.develop_auth = DevelopAuthFromProbe(r.output);
         if (!au.empty()) {
@@ -536,8 +575,9 @@ Diagnosis Diagnose(const Options &o, bool compare) {
             } else {
                 add("sap.develop", "may create and activate ABAP (S_DEVELOP)", Status::Fail,
                     au,
-                    "setup deploys ABAP, and sync/replicate generate a temporary class,\n"
-                    "        so both need S_DEVELOP for OBJTYPE=CLAS (ACTVT 01 and 02).\n"
+                    "setup deploys ABAP, so it needs S_DEVELOP for OBJTYPE=CLAS (ACTVT 01\n"
+                    "        and 02). sync/replicate need it only without ZCL_ERPL_REV_CLIDRV or\n"
+                    "        for another server: they then generate a temporary class.\n"
                     "        A communications user normally has none. Either run setup as a\n"
                     "        developer, or import the transport and use --print-abap to get\n"
                     "        the ABAP to run from SE38. See the Basis handout.");
@@ -848,6 +888,14 @@ bool SetupClassSucceeded(const std::string &output, const std::string &program_i
     return true;
 }
 
+Status DriverAuthFromProbe(const std::string &output) {
+    const std::string line = cli::LineStartingWith(output, "driver ");
+    if (line.empty()) return Status::Unknown;
+    for (const char *granted : {" display=0", " start=0", " language=0"})
+        if ((line + " ").find(std::string(granted) + " ") == std::string::npos) return Status::Fail;
+    return Status::Ok;
+}
+
 Status DevelopAuthFromProbe(const std::string &output) {
     const std::string au = cli::LineStartingWith(output, "s_develop ");
     if (au.empty()) return Status::Unknown;
@@ -1056,9 +1104,9 @@ std::string RenderBasisHandout(const Diagnosis &d, const Options &o,
       << "a different user from the one in section 4, and needs no developer rights.\n\n"
 
       << "## 4. The user that runs `erpl-rev setup` needs S_DEVELOP\n\n"
-      << "`setup` creates and activates ABAP objects over ADT, and `erpl-rev sync` /\n"
-      << "`erpl-rev replicate` generate a temporary class in `$TMP` to carry their\n"
-      << "parameters, because an ADT classrun takes none. All of that needs:\n\n"
+      << "`setup` creates and activates ABAP objects over ADT. So do the commands\n"
+      << "`erpl-rev sync` and `erpl-rev replicate` where `ZCL_ERPL_REV_CLIDRV` is\n"
+      << "missing or for a server other than `ERPL_REV`. This needs:\n\n"
       << "```\n"
       << "S_DEVELOP: OBJTYPE=CLAS, ACTVT=01 (create) and 02 (change)\n"
       << "           plus PROG/INTF/TABL for the initial deploy\n"
@@ -1069,6 +1117,20 @@ std::string RenderBasisHandout(const Diagnosis &d, const Options &o,
       << "  (docs/INSTALL.md), then run only `erpl-rev doctor`, which never writes.\n"
       << "- Use `--print-abap` on any command to get the exact ABAP and run it from\n"
       << "  SE38/SE24 as a user who does have the rights.\n\n"
+      << "A user who only runs `sync`, `replicate` and the like starts the class\n"
+      << "`ZCL_ERPL_REV_CLIDRV`. Beside the rights for ADT, that needs:\n\n"
+      << "```\n"
+      << "S_DEVELOP:  ACTVT=03 and 16, OBJTYPE=CLAS, OBJNAME=ZCL_ERPL_REV_CLIDRV\n"
+      << "            (also ZCL_ERPL_REV_DIAG, for `erpl-rev doctor`)\n"
+      << "S_ABPLNGVS: ACTVT=16, ABP_LNG_VS=one blank (standard ABAP)\n"
+      << "```\n\n"
+      << "With `--queue-only` they need no right: the periodic job runs the command.\n\n"
+      << "The user in whose name a load runs -- the one above, or the user of the periodic\n"
+      << "job -- also needs the right to display its source. One of these is enough:\n\n"
+      << "```\n"
+      << "S_TABU_NAM: ACTVT=03, TABLE=<table, view or CDS view>\n"
+      << "S_TABU_DIS: ACTVT=03, DICBERCLS=<authorisation group of the table>\n"
+      << "```\n\n"
       << "Current status for `" << o.user << "`: "
       << (d.develop_auth == Status::Ok      ? "granted."
           : d.develop_auth == Status::Fail  ? "**NOT granted** — setup cannot deploy as this user."
