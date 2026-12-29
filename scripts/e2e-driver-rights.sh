@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A user with few rights and the CLI, against a live ABAP system (issue #126).
 #
-# Creates one SAP user with the profile Z_ERPL_E2E, first without and then with the
+# Creates one SAP user with the profile ZERPL_E2E, first without and then with the
 # rights of docs/security.md 6a and the right for one table, and runs the CLI as
 # that user. The user, its
 # profile and the class that makes them are removed at the end, also on failure.
@@ -35,7 +35,7 @@ CLASS zcl_erpl_e2e_rights DEFINITION PUBLIC FINAL CREATE PUBLIC.
     INTERFACES if_oo_adt_classrun.
   PRIVATE SECTION.
     CONSTANTS c_user TYPE xubname VALUE 'ERPL_E2E_LOW'.
-    CONSTANTS c_prof TYPE xuprofile VALUE 'Z_ERPL_E2E'.
+    CONSTANTS c_prof TYPE xuprofile VALUE 'ZERPL_E2E'.
     DATA auths TYPE STANDARD TABLE OF usaut WITH DEFAULT KEY.
     DATA vals TYPE STANDARD TABLE OF usval WITH DEFAULT KEY.
     METHODS auth IMPORTING iv_object TYPE csequence iv_name TYPE csequence.
@@ -80,34 +80,34 @@ CLASS zcl_erpl_e2e_rights IMPLEMENTATION.
     ENDIF.
 
     " ADT itself, and seeing objects in it.
-    auth( iv_object = 'S_ADT_RES' iv_name = 'Z_ERPL_E2EA' ).
-    val( iv_object = 'S_ADT_RES' iv_name = 'Z_ERPL_E2EA' iv_field = 'URI' iv_value = '/sap/bc/adt/*' ).
-    auth( iv_object = 'S_DEVELOP' iv_name = 'Z_ERPL_E2ED' ).
-    val( iv_object = 'S_DEVELOP' iv_name = 'Z_ERPL_E2ED' iv_field = 'DEVCLASS' iv_value = '*' ).
-    val( iv_object = 'S_DEVELOP' iv_name = 'Z_ERPL_E2ED' iv_field = 'OBJTYPE' iv_value = '*' ).
-    val( iv_object = 'S_DEVELOP' iv_name = 'Z_ERPL_E2ED' iv_field = 'OBJNAME' iv_value = '*' ).
-    val( iv_object = 'S_DEVELOP' iv_name = 'Z_ERPL_E2ED' iv_field = 'P_GROUP' iv_value = '*' ).
-    val( iv_object = 'S_DEVELOP' iv_name = 'Z_ERPL_E2ED' iv_field = 'ACTVT' iv_value = '03' ).
+    auth( iv_object = 'S_ADT_RES' iv_name = 'ZERPL_E2EA' ).
+    val( iv_object = 'S_ADT_RES' iv_name = 'ZERPL_E2EA' iv_field = 'URI' iv_value = '/sap/bc/adt/*' ).
+    auth( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2ED' ).
+    val( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2ED' iv_field = 'DEVCLASS' iv_value = '*' ).
+    val( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2ED' iv_field = 'OBJTYPE' iv_value = '*' ).
+    val( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2ED' iv_field = 'OBJNAME' iv_value = '*' ).
+    val( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2ED' iv_field = 'P_GROUP' iv_value = '*' ).
+    val( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2ED' iv_field = 'ACTVT' iv_value = '03' ).
     IF '%MODE%' = 'documented'.
       " docs/security.md 6a, and no more.
-      auth( iv_object = 'S_DEVELOP' iv_name = 'Z_ERPL_E2ER' ).
-      val( iv_object = 'S_DEVELOP' iv_name = 'Z_ERPL_E2ER' iv_field = 'DEVCLASS' iv_value = '*' ).
-      val( iv_object = 'S_DEVELOP' iv_name = 'Z_ERPL_E2ER' iv_field = 'OBJTYPE' iv_value = 'CLAS' ).
-      val( iv_object = 'S_DEVELOP' iv_name = 'Z_ERPL_E2ER' iv_field = 'OBJNAME' iv_value = 'ZCL_ERPL_REV_CLIDRV' ).
-      val( iv_object = 'S_DEVELOP' iv_name = 'Z_ERPL_E2ER' iv_field = 'OBJNAME' iv_value = 'ZCL_ERPL_REV_DIAG' ).
-      val( iv_object = 'S_DEVELOP' iv_name = 'Z_ERPL_E2ER' iv_field = 'P_GROUP' iv_value = '*' ).
-      val( iv_object = 'S_DEVELOP' iv_name = 'Z_ERPL_E2ER' iv_field = 'ACTVT' iv_value = '03' ).
-      val( iv_object = 'S_DEVELOP' iv_name = 'Z_ERPL_E2ER' iv_field = 'ACTVT' iv_value = '16' ).
+      auth( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2ER' ).
+      val( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2ER' iv_field = 'DEVCLASS' iv_value = '*' ).
+      val( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2ER' iv_field = 'OBJTYPE' iv_value = 'CLAS' ).
+      val( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2ER' iv_field = 'OBJNAME' iv_value = 'ZCL_ERPL_REV_CLIDRV' ).
+      val( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2ER' iv_field = 'OBJNAME' iv_value = 'ZCL_ERPL_REV_DIAG' ).
+      val( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2ER' iv_field = 'P_GROUP' iv_value = '*' ).
+      val( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2ER' iv_field = 'ACTVT' iv_value = '03' ).
+      val( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2ER' iv_field = 'ACTVT' iv_value = '16' ).
       SELECT SINGLE objct FROM tobj WHERE objct = 'S_ABPLNGVS' INTO @DATA(lv_object).
       IF sy-subrc = 0.
-        auth( iv_object = 'S_ABPLNGVS' iv_name = 'Z_ERPL_E2EL' ).
-        val( iv_object = 'S_ABPLNGVS' iv_name = 'Z_ERPL_E2EL' iv_field = 'ACTVT' iv_value = '16' ).
-        val( iv_object = 'S_ABPLNGVS' iv_name = 'Z_ERPL_E2EL' iv_field = 'ABP_LNG_VS' iv_value = ` ` ).
+        auth( iv_object = 'S_ABPLNGVS' iv_name = 'ZERPL_E2EL' ).
+        val( iv_object = 'S_ABPLNGVS' iv_name = 'ZERPL_E2EL' iv_field = 'ACTVT' iv_value = '16' ).
+        val( iv_object = 'S_ABPLNGVS' iv_name = 'ZERPL_E2EL' iv_field = 'ABP_LNG_VS' iv_value = ` ` ).
       ENDIF.
       " One table by name; SPFLI is the one without a right.
-      auth( iv_object = 'S_TABU_NAM' iv_name = 'Z_ERPL_E2ET' ).
-      val( iv_object = 'S_TABU_NAM' iv_name = 'Z_ERPL_E2ET' iv_field = 'ACTVT' iv_value = '03' ).
-      val( iv_object = 'S_TABU_NAM' iv_name = 'Z_ERPL_E2ET' iv_field = 'TABLE' iv_value = 'SCARR' ).
+      auth( iv_object = 'S_TABU_NAM' iv_name = 'ZERPL_E2ET' ).
+      val( iv_object = 'S_TABU_NAM' iv_name = 'ZERPL_E2ET' iv_field = 'ACTVT' iv_value = '03' ).
+      val( iv_object = 'S_TABU_NAM' iv_name = 'ZERPL_E2ET' iv_field = 'TABLE' iv_value = 'SCARR' ).
     ENDIF.
     out->write( profile( '01' ) ).
 
@@ -136,7 +136,7 @@ ABAP
 cleanup() {
   local out
   out="$(rights remove)"
-  grep -q "RIGHTS left=0" <<<"$out" || echo "WARNING: remove SAP user $NARROW and profile Z_ERPL_E2E by hand: $out" >&2
+  grep -q "RIGHTS left=0" <<<"$out" || echo "WARNING: remove SAP user $NARROW and profile ZERPL_E2E by hand: $out" >&2
   adt object delete "/sap/bc/adt/oo/classes/$(tr '[:upper:]' '[:lower:]' <<<"$CLS")" >/dev/null 2>&1 \
     || echo "WARNING: class $CLS is left in \$TMP" >&2
   rm -rf "$TMP"
