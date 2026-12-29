@@ -626,6 +626,15 @@ QROWS="$(cli sql "SELECT count(*) AS n FROM t000_q" --format csv --quiet 2>/dev/
 adt object delete /sap/bc/adt/oo/classes/zcl_erpl_e2e_tick >/dev/null 2>&1 || true
 echo "   driver: queued with no SAP credentials, heartbeat ran it, $QROWS rows"
 
+# 7b. A user who may not start the driver, then one with the documented rights. The
+#     CLI reads the server's state file, so this runs where the server is local.
+if [ -z "$IS_REMOTE" ]; then
+  # deploy the probe of this tree first: doctor reads its `driver` line
+  adt source write ZCL_ERPL_REV_DIAG --file "$HERE/abap/zcl_erpl_rev_diag.abap" --activate \
+    2>&1 | grep -qE "Activated|Nothing to activate" || fail "diag did not activate"
+  "$HERE/scripts/e2e-driver-rights.sh" "$LOCAL_BIN" || fail "driver rights"
+fi
+
 # 8. Nothing may be left behind in the customer's system.
 # The trailing underscore matters: ZCL_ERPL_REV_CLIDRV is the permanent driver,
 # ZCL_ERPL_REV_CLI_<kind><nonce> are the throwaways that must never survive.

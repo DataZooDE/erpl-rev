@@ -137,13 +137,27 @@ S_RFC: ACTVT=16, RFC_TYPE=FUGR, RFC_NAME=ZERPL_REV
   ABAP. This is a developer authorisation; do not grant it to the service user.
   On a production system, import the transport instead (docs/INSTALL.md) and
   never run setup there at all.
-- The `sync` and `replicate` subcommands need **no SAP authorisation** once
-  `ZCL_ERPL_REV_CLIDRV` is deployed. They write the command into a DuckDB table
-  and the driver executes it, so the parameters travel as data and nothing is
-  created in SAP. With `--queue-only` the CLI does not contact SAP at all: the
-  periodic `ERPL_REV_DELTA` job drains the queue. Without the driver they fall
-  back to generating a temporary class, which does need `S_DEVELOP` — `doctor`
-  reports which of the two applies.
+- The `sync` and `replicate` subcommands, and the others that SAP executes, need
+  **no right to create or change ABAP** once `ZCL_ERPL_REV_CLIDRV` is deployed.
+  They write the command into a DuckDB table and the driver executes it, so the
+  parameters travel as data and nothing is created in SAP. What they need
+  depends on who starts the driver:
+  - **With `--queue-only`: nothing.** The CLI does not contact SAP at all, and the
+    periodic `ERPL_REV_DELTA` job drains the queue.
+  - **Without it, the right to start that one class.** The CLI starts it through
+    ADT, so its user needs, beside the rights for ADT itself:
+
+    | Object | Values |
+    |---|---|
+    | `S_DEVELOP` | `ACTVT` 03 and 16, `OBJTYPE` `CLAS`, `OBJNAME` `ZCL_ERPL_REV_CLIDRV` (and `ZCL_ERPL_REV_DIAG`, for `doctor`) |
+    | `S_ABPLNGVS` | `ACTVT` 16, `ABP_LNG_VS` one blank (standard ABAP); older systems do not have this object |
+
+    If SAP does not start the class, the CLI prints SAP's answer, takes the
+    command back so that it does not run later, and ends with exit code 1.
+    `doctor` checks these rights (`sap.driver`).
+  - **Without the driver class, or for a server other than `ERPL_REV`**, they
+    generate a temporary class, which needs `S_DEVELOP` with `ACTVT` 01 and 02
+    as well.
 - `erpl-rev doctor` needs neither: it only reads, and it reports whether
   `S_DEVELOP` is present so the gap is visible before anyone tries to deploy.
 

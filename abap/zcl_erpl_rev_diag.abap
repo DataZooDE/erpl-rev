@@ -19,9 +19,36 @@ CLASS zcl_erpl_rev_diag IMPLEMENTATION.
     out->write( |v1=[{ sy-msgv1 }] v2=[{ sy-msgv2 }]| ).
     out->write( |echo=[{ lv_echo }] resp=[{ lv_resp }]| ).
 
+    " May the calling user start the driver class, as sync and replicate do?
+    " Checked, not tried: the driver would run whatever is in the queue. Older
+    " systems have no S_ABPLNGVS, and there nothing checks it.
+    AUTHORITY-CHECK OBJECT 'S_DEVELOP'
+      ID 'DEVCLASS' DUMMY
+      ID 'OBJTYPE'  FIELD 'CLAS'
+      ID 'OBJNAME'  FIELD 'ZCL_ERPL_REV_CLIDRV'
+      ID 'P_GROUP'  DUMMY
+      ID 'ACTVT'    FIELD '03'.
+    DATA(lv_display) = sy-subrc.
+    AUTHORITY-CHECK OBJECT 'S_DEVELOP'
+      ID 'DEVCLASS' DUMMY
+      ID 'OBJTYPE'  FIELD 'CLAS'
+      ID 'OBJNAME'  FIELD 'ZCL_ERPL_REV_CLIDRV'
+      ID 'P_GROUP'  DUMMY
+      ID 'ACTVT'    FIELD '16'.
+    DATA(lv_start) = sy-subrc.
+    DATA(lv_language) = 0.
+    SELECT SINGLE objct FROM tobj WHERE objct = 'S_ABPLNGVS' INTO @DATA(lv_object).
+    IF sy-subrc = 0.
+      AUTHORITY-CHECK OBJECT lv_object
+        ID 'ABP_LNG_VS' FIELD ' '
+        ID 'ACTVT'      FIELD '16'.
+      lv_language = sy-subrc.
+    ENDIF.
+    out->write( |driver display={ lv_display } start={ lv_start } language={ lv_language }| ).
+
     " Can the calling user create and activate a class? `erpl-rev setup`
-    " deploys ABAP over ADT, and the CLI's sync/replicate commands generate a
-    " throwaway class to carry their parameters -- both need S_DEVELOP. A
+    " deploys ABAP over ADT, and without the driver class sync/replicate generate
+    " a throwaway class to carry their parameters -- both need S_DEVELOP. A
     " production RFC service user usually has none, and without this check the
     " first sign of that is an opaque object-create failure mid-deploy.
     " AUTHORITY-CHECK reads; it changes nothing, so doctor may run it.

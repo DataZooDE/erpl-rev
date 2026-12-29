@@ -82,11 +82,16 @@ std::string UnknownFlag(const std::vector<std::string> &args, const std::string 
 // `erpl-rev cdc` verb. Exposed for tests.
 bool IsSyncMethod(const std::string &method);
 
-// The `error=` value from a driver classrun console line
-// (`ERPL-DRV ...;status=..;error=..`), or "" when the output carries none.
-// RunViaDriver prefers it over a bare row status: when the RFC leg fails
-// before the driver claims the queued command, the row stays PENDING and
-// says nothing, while the console output says everything. Exposed for tests.
+// Did the driver class run at all? It always writes a line that begins with
+// `ERPL-DRV`. SAP reports a refused start as ordinary console output with HTTP
+// 200, so the class run alone proves nothing. Exposed for tests.
+bool DriverRan(const std::string &output);
+
+// The error with which the driver itself stopped, before it claimed a command
+// (`ERPL-DRV id=;...;error=..` or `ERPL-DRV error=..`), or "" when there is
+// none. A line with an id is about that command, which may be another one than
+// ours. When the RFC leg fails, the row stays PENDING and says nothing, while
+// this line says everything. Exposed for tests.
 std::string DriverErrorFromOutput(const std::string &output);
 
 // A queued command's row, as the CLI reads it back.

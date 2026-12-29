@@ -51,8 +51,8 @@ a production system, because production usually does not allow creating code dir
 **Package** — a namespace for ABAP objects. erpl-rev delivers `ZERPL_CORE`; its tests
 and fixtures live in `ZERPL_TEST` and are not part of a delivery.
 
-**`S_DEVELOP`** — the authorisation to create or change ABAP objects. Development
-systems grant it; production does not. `erpl-rev setup` needs it, which is why
+**`S_DEVELOP`** — the authorisation to create, change, display or start ABAP objects,
+by activity. Development systems grant all of it; production does not. `erpl-rev setup` needs it, which is why
 production is installed from a transport instead.
 
 **`S_RFC`** — the authorisation to call a function module remotely. erpl-rev's RFC
@@ -95,7 +95,9 @@ reload. See [`cdc.md`](cdc.md).
 stores, usually a timestamp from the source's change column.
 
 **Driver (`ZCL_ERPL_REV_CLIDRV`)** — the pre-deployed ABAP program that executes
-commands the CLI puts in a queue. It is why CLI commands need no `S_DEVELOP`.
+commands the CLI puts in a queue. It is why CLI commands need no right to create ABAP:
+only the one to [start this class](security.md#6a-two-different-users-two-different-authorisations),
+or none with `--queue-only`.
 
 **quack** — the DuckDB network listener the server runs on loopback, so the CLI can
 read the live database while the server holds it open.

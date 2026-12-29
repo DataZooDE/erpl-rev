@@ -1054,4 +1054,44 @@ TEST_CASE("objects from before the server list: write, ask, run MKFM", "[setup][
                                 "create ZCL_ERPL_REV_DIAG", "write ZCL_ERPL_REV_DIAG",
                                 "create ZERPL_REV", "run ZCL_ERPL_REV_MKFM"});
 }
+
+TEST_CASE("doctor says whether the user may start the driver class", "[setup][driver][standin]") {
+    StandIn sap;
+    const std::string healthy = Probe(ServerLine("ERPL_REV"), 1, 10);
+    Options o = sap.Args();
+
+    sap.Answer(healthy + "driver display=0 start=0 language=0\n");
+    Said r = Call(RunDoctor, o);
+    INFO(r.out);
+    CHECK_THAT(r.out, ContainsSubstring("[  ok  ] may start the driver class ZCL_ERPL_REV_CLIDRV"));
+
+    for (const std::string refused : {"display=0 start=4 language=0", "display=4 start=0 language=0",
+                                      "display=0 start=0 language=12"}) {
+        sap.Answer(healthy + "driver " + refused + "\n");
+        r = Call(RunDoctor, o);
+        INFO(r.out);
+        CHECK_THAT(r.out, ContainsSubstring("[ warn ] may start the driver class ZCL_ERPL_REV_CLIDRV") &&
+                              ContainsSubstring("S_ABPLNGVS") && ContainsSubstring("ACTVT 03 and 16"));
+    }
+
+    // The probe of an older release does not say it, so neither does doctor.
+    sap.Answer(healthy);
+    r = Call(RunDoctor, o);
+    CHECK(r.out.find("may start the driver class") == std::string::npos);
+    CHECK(sap.Writes().empty());   // the driver itself is never started: it would run the queue
+}
+
+TEST_CASE("doctor repeats what SAP says when it does not start the probe", "[setup][driver][standin]") {
+    StandIn sap;
+    sap.Answer("You are not authorized to execute this object\n");
+    const Said r = Call(RunDoctor, sap.Args());
+    INFO(r.out);
+    CHECK_THAT(r.out, ContainsSubstring("SAP did not start ZCL_ERPL_REV_DIAG: You are not authorized "
+                                        "to execute this object"));
+    CHECK_THAT(r.out, ContainsSubstring("may start the driver class ZCL_ERPL_REV_CLIDRV") &&
+                          ContainsSubstring("S_ABPLNGVS"));
+    // Not ready, but nothing sends people to the gateway for a missing right.
+    CHECK_THAT(r.out, ContainsSubstring("[ FAIL ] destination ERPL_REV"));
+    CHECK(r.out.find("the gateway permits the registration") == std::string::npos);
+}
 #endif

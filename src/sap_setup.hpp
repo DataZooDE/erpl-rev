@@ -124,6 +124,7 @@ struct Diagnosis {
     bool adt_reachable = false;
     bool objects_present = false;
     bool probe_present = false;   // ZCL_ERPL_REV_DIAG, the round-trip probe
+    std::string probe_refused;    // SAP's answer when it is there and did not start
     bool destination_ok = false;
     bool gateway_reachable = false;
     // True when reachability could not be established either way, because the
@@ -215,6 +216,10 @@ bool SetupClassSucceeded(const std::string &output, const std::string &program_i
                          const std::string &gwservice, std::string &why);
 bool MkfmSucceeded(const std::string &output, const std::vector<std::string> &expected,
                    std::string &why);
+
+// May the user start ZCL_ERPL_REV_CLIDRV? From the `driver ` line of the same
+// output; Unknown when there is none.
+Status DriverAuthFromProbe(const std::string &output);
 
 // Read the S_DEVELOP verdict out of ZCL_ERPL_REV_DIAG's output. Unknown when
 // the probe said nothing about it -- an older probe, or one that never ran.

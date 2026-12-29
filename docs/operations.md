@@ -1,8 +1,10 @@
 # Running erpl-rev
 
 The day-to-day runbook. Anything here that makes SAP *do* something goes through the
-SAP command queue, so it needs no `S_DEVELOP` and no generated ABAP, and it is
-recorded. The read-only ones — `sync ls`, `sync show`, `top` — read DuckDB directly,
+SAP command queue, so it needs no right to create ABAP and no generated ABAP, and it is
+recorded. It does need the right to
+[start the driver class](security.md#6a-two-different-users-two-different-authorisations),
+except with `--queue-only`. The read-only ones — `sync ls`, `sync show`, `top` — read DuckDB directly,
 do not contact SAP at all, and never prompt for SAP credentials.
 
 ## Registering a target
@@ -242,6 +244,7 @@ The release gate and the full test lanes are in [`testing.md`](testing.md).
 | APE stale batch index | a cycle counter restarted below the merged position | do not retry blindly — check for a second server/DB writing the same target |
 | APE subset drift | registered `--columns` changed since the target was built | `sync drop` + re-register with the intended set |
 | `erase unverified` after drop | SAP erasure could not be confirmed | local registration is removed; verify the subscription in SAP (`DHAPE_SUBSCR`) and erase it there if it survives |
+| "SAP did not start the driver class" | the user may not start `ZCL_ERPL_REV_CLIDRV` | grant the [two rights](security.md#6a-two-different-users-two-different-authorisations), or use `--queue-only`; the command was taken back, so run it again |
 | Daemon not ticking | see [daemon.md](daemon.md) | |
 | `Table ... __snap does not exist`, or rows in the wrong database | two servers under one program ID | stop one, or [give it its own name](server.md#a-second-server-at-the-same-sap-system) |
 

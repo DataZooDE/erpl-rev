@@ -309,6 +309,11 @@ TEST_CASE("driver classrun errors surface instead of bare PENDING", "[cli]") {
           "'ThSAPOCMINIT', communication rc: CM_ALLOCATE_FAILURE_RETRY (cmRc=2)).");
     CHECK(erpl_rev::cmd::DriverErrorFromOutput("ERPL-DRV id=3;status=DONE;") == "");
     CHECK(erpl_rev::cmd::DriverErrorFromOutput("some unrelated console noise") == "");
+    // An error of another command in the same drain is not the driver's own.
+    CHECK(erpl_rev::cmd::DriverErrorFromOutput(
+              "ERPL-DRV count=1\nERPL-DRV id=3;verb=sync_run;status=ERROR;result=;error=other\n") == "");
+    CHECK(erpl_rev::cmd::DriverErrorFromOutput(
+              "ERPL-DRV count=0\nERPL-DRV error=no such server\n") == "no such server");
     CHECK(erpl_rev::cmd::DriverErrorFromOutput("") == "");
 }
 
