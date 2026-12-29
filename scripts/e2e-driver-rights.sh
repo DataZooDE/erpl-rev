@@ -2,7 +2,8 @@
 # A user with few rights and the CLI, against a live ABAP system (issue #126).
 #
 # Creates one SAP user with the profile Z_ERPL_E2E, first without and then with the
-# rights of docs/security.md 6a, and runs the CLI as that user. The user, its
+# rights of docs/security.md 6a and the right for one table, and runs the CLI as
+# that user. The user, its
 # profile and the class that makes them are removed at the end, also on failure.
 #
 # Called by scripts/e2e.sh while its server runs. By hand, with a server of your
@@ -103,6 +104,10 @@ CLASS zcl_erpl_e2e_rights IMPLEMENTATION.
         val( iv_object = 'S_ABPLNGVS' iv_name = 'Z_ERPL_E2EL' iv_field = 'ACTVT' iv_value = '16' ).
         val( iv_object = 'S_ABPLNGVS' iv_name = 'Z_ERPL_E2EL' iv_field = 'ABP_LNG_VS' iv_value = ` ` ).
       ENDIF.
+      " One table by name; SPFLI is the one without a right.
+      auth( iv_object = 'S_TABU_NAM' iv_name = 'Z_ERPL_E2ET' ).
+      val( iv_object = 'S_TABU_NAM' iv_name = 'Z_ERPL_E2ET' iv_field = 'ACTVT' iv_value = '03' ).
+      val( iv_object = 'S_TABU_NAM' iv_name = 'Z_ERPL_E2ET' iv_field = 'TABLE' iv_value = 'SCARR' ).
     ENDIF.
     out->write( profile( '01' ) ).
 
@@ -157,4 +162,38 @@ OUT="$(low daemon status --yes)" || fail "the documented rights are not enough: 
 OUT="$(low doctor)"
 grep -q "\[  ok  \] may start the driver class" <<<"$OUT" || fail "doctor does not see the rights: $OUT"
 echo "   granted: exactly the documented rights start the driver, and doctor agrees"
+
+# Tables: SCARR may be displayed, SPFLI not. Every way to a source is asked.
+rows_of() { "$BIN" sql "SELECT count(*) FROM $1" --format csv --quiet 2>/dev/null | tail -1; }
+sql() { "$BIN" sql "$1" >/dev/null 2>&1; }
+drop_all() { sql "DROP TABLE IF EXISTS e2e_low_yes; DROP TABLE IF EXISTS e2e_low_no"; }
+refused() {   # $1 what, then the command
+  local what="$1"; shift
+  OUT="$(low "$@")" && fail "$what: SPFLI was not refused: $OUT"
+  grep -q "$NARROW may not display SPFLI: neither S_TABU_NAM (ACTVT 03" <<<"$OUT" \
+    || fail "$what: the missing right is not named: $OUT"
+}
+drop_all
+OUT="$(low replicate --table SCARR --target e2e_low_yes --yes)" || fail "SCARR with the right: $OUT"
+[ "$(rows_of e2e_low_yes)" -gt 0 ] 2>/dev/null || fail "SCARR with the right loaded no rows"
+refused "replicate" replicate --table SPFLI --target e2e_low_no --yes
+refused "a condition" replicate --table SCARR --target e2e_low_no --yes \
+  --where "carrid IN ( SELECT carrid FROM spfli )"
+refused "mass run" mass run --target e2e_low_no --source SPFLI --split records --part-col CONNID \
+  --limit-rows 1 --yes
+for m in "SNAPSHOT" "WATERMARK --chg-col DISTANCE --wm-kind NUMTS"; do
+  # shellcheck disable=SC2086  # the method and its flags
+  OUT="$(low sync create e2e_low_no --source SPFLI --keys MANDT,CARRID,CONNID --cadence manual --method $m --yes)" \
+    || fail "could not register the target: $OUT"
+  refused "sync run, ${m%% *}" sync run e2e_low_no --yes
+  refused "validate, ${m%% *}" sync validate e2e_low_no --yes
+  OUT="$(low sync drop e2e_low_no --yes)" || fail "could not drop the target: $OUT"
+done
+OUT="$(low sync create e2e_low_no --source SPFLI --keys MANDT,CARRID,CONNID --cadence manual --method SNAPSHOT --yes)" \
+  || fail "could not register the target: $OUT"
+refused "triggers" cdc provision --target e2e_low_no --yes
+low sync drop e2e_low_no --yes >/dev/null
+"$BIN" sql "SELECT count(*) FROM e2e_low_no" >/dev/null 2>&1 && fail "a refused load made a table"
+drop_all
+echo "   tables: the one with the right loads, the other is refused on every way"
 echo "DRIVER RIGHTS OK"

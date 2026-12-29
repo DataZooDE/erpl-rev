@@ -104,9 +104,9 @@ by batch size, and loads are restartable and idempotent
 **Security & authorizations.** Only `Z*` objects (no core mod), reached via a
 type-T destination locked down with a gateway `reginfo` allow-list and (off-box)
 SNC. FM calls run as a comm user scoped to `S_RFC` for function group `ZERPL_REV`
-only; the reports run under the end user's auth (CDS DCL is enforced, raw-table
-`SELECT` is **not** implicitly `S_TABU`-checked — gate program execution; the
-native/ADBC BW path reads cross-client). Full guide: [`docs/security.md`](docs/security.md).
+only; loads run under the user's own rights (`S_TABU_NAM` / `S_TABU_DIS` is checked
+before each read, CDS DCL is enforced; the native/ADBC BW path reads cross-client
+and needs `S_TABU_SQL`). Full guide: [`docs/security.md`](docs/security.md).
 
 ---
 

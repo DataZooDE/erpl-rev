@@ -80,7 +80,14 @@ See the design study (HLD + ADRs) for the rationale behind each decision.
   user with few rights, checks that the CLI and `doctor` report the refusal and that
   the command is taken back, then grants exactly the rights of
   [`security.md`](security.md#6a-two-different-users-two-different-authorisations)
-  and checks that they are enough. It removes the user and its profile.
+  and checks that they are enough. With the display right for one table it loads that
+  table, and checks that another one is refused by `replicate`, a condition,
+  `mass run`, `sync run`, `sync validate` and `cdc provision`. It removes the user and
+  its profile.
+- **The names and the statements** — ABAP Unit (`ltcl_rights` of
+  `ZCL_ERPL_REV_UTIL`): which tables a condition names, and that nothing but the
+  statements of the trigger tier reaches the database. Catch2 (`[shapes]`) checks
+  every statement the server generates against the patterns in `ZCL_ERPL_REV_CDC`.
 
 ### The APE path
 

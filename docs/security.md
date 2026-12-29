@@ -90,9 +90,10 @@ and give it only the delivered role:
   (`RFC_TYPE=FUGR`, `RFC_NAME=ZERPL_REV`, `ACTVT=16`). Nothing else.
 - The replicator/console reports run under the *end user's* own authorizations,
   gated by who may execute them (`S_PROGRAM` / transaction). **CDS views enforce
-  their DCL automatically**; a raw-table dynamic `SELECT` is **not** implicitly
-  `S_TABU`-checked, so restrict report execution accordingly. The **native (ADBC)**
-  BW calc-view path reads **cross-client** — treat it as privileged.
+  their DCL automatically**; for tables and views erpl-rev checks the user's
+  display right before it reads ([6a](#6a-two-different-users-two-different-authorisations)).
+  The **native (ADBC)** BW calc-view path reads **cross-client** and needs
+  `S_TABU_SQL` — treat it as privileged.
 - Do **not** grant `S_RFC = *`. Do **not** reuse `DDIC`/`SAP*`.
 
 Minimal `S_RFC` authorization (PFCG):
@@ -158,7 +159,26 @@ S_RFC: ACTVT=16, RFC_TYPE=FUGR, RFC_NAME=ZERPL_REV
   - **Without the driver class, or for a server other than `ERPL_REV`**, they
     generate a temporary class, which needs `S_DEVELOP` with `ACTVT` 01 and 02
     as well.
-- `erpl-rev doctor` needs neither: it only reads, and it reports whether
+- **Every load needs the right to display its source**, for the user in whose name
+  it runs: the one who starts the driver or a report, or the user of the background
+  job. The rights are those of `SE16`, either one is enough:
+
+  | Object | Values |
+  |---|---|
+  | `S_TABU_NAM` | `ACTVT` 03, `TABLE` the table, view or CDS view |
+  | `S_TABU_DIS` | `ACTVT` 03, `DICBERCLS` the authorisation group of the table (`&NC&` if it has none) |
+
+  A table named in a condition or a CDS parameter needs them too. The check comes
+  before each load, `sync run`, `sync validate`, `mass run` and trigger cycle, and
+  the message names the missing right. A **native** source needs `S_TABU_SQL`
+  with `ACTVT` 33 and `*` for `TABLE` and `TABOWNER`, because its text can name
+  anything.
+- **The trigger tier** runs statements in the database that the server writes. SAP
+  runs only those of this tier: the sequence, the log table and the triggers of this
+  server, their removal, reading and pruning the log, and looking for them in the
+  catalogue. It refuses any other text. Setting up a trigger needs the display
+  right on its table.
+- `erpl-rev doctor` needs no developer right: it only reads, and it reports whether
   `S_DEVELOP` is present so the gap is visible before anyone tries to deploy.
 
 ## 6b. Sending only some rows and columns
@@ -166,15 +186,14 @@ A CDS view with a condition, replicated instead of its table, sends only the row
 and columns it returns, however it is loaded
 ([recipe](delta.md#only-the-wanted-rows-a-view-in-sap)).
 
-- **Rights.** erpl-rev checks no right on tables. To have SAP check one, add an
-  access control (DCL) to the view; SAP applies it to every read of the view, for
-  the user who runs the load. Without the right SAP returns **no rows and no
-  error**. A `SNAPSHOT` run then fails and keeps the target. A user with a right
+- **Rights.** The user who runs the load needs the display right for the view, not
+  for the table under it. For rights on rows, add an access control (DCL) to the
+  view; SAP applies it to every read of the view, for the user who runs the load.
+  Without that right SAP returns **no rows and no error**. A `SNAPSHOT` run then fails and keeps the target. A user with a right
   for only some rows gets only those, and a `SNAPSHOT` run removes the others from
   the target. A `replicate` replaces its target with what it got.
-- **It is not an authorisation on the table.** Whoever may give erpl-rev orders
-  can still replicate the table under the view. The view decides what the loads
-  you set up send, not what can be asked for.
+- **Keep the table itself closed.** A user who may display the table can still
+  replicate it as a whole. Give the user of the loads the right for the view only.
 - **It does not clean up.** Rows loaded from the table before stay on the server
   until you drop that target.
 - **The record of the text** in `_erpl_rev_source_def` is written by the ABAP side

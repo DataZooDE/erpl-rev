@@ -171,6 +171,27 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
                 iv_columns    TYPE string DEFAULT ''
       RETURNING VALUE(rs)     TYPE ty_desc.
 
+    "! May the user of this session display the source and every other table named
+    "! in the CDS parameters and the condition? Returns '' or which right is missing.
+    "! Open SQL checks no right on tables, so this comes before every read. The
+    "! rights are those of SE16: S_TABU_DIS for the table's group or S_TABU_NAM for
+    "! its name.
+    CLASS-METHODS check_source
+      IMPORTING iv_tab          TYPE csequence
+                iv_params       TYPE csequence DEFAULT ''
+                iv_where        TYPE csequence DEFAULT ''
+      RETURNING VALUE(rv_error) TYPE string.
+
+    "! May the user of this session read with native SQL (S_TABU_SQL for all
+    "! tables)? Such a source is free text, so there is no table to check.
+    CLASS-METHODS check_native
+      RETURNING VALUE(rv_error) TYPE string.
+
+    "! The tables that Open SQL text names after FROM or JOIN, outside literals.
+    CLASS-METHODS tables_in
+      IMPORTING iv_text   TYPE csequence
+      RETURNING VALUE(rt) TYPE string_table.
+
     "! Replicate a SAP table into DuckDB (typed). The source is streamed
     "! PACKAGE-WISE (OPEN CURSOR / FETCH PACKAGE SIZE iv_batch) so memory stays
     "! bounded for very large tables (>100M rows). iv_columns selects a subset of
@@ -315,8 +336,11 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
     "! BXML ingest as table/CDS replication. Full-load, keyless (no streaming key /
     "! parallel). This is the BW provider seam; Open SQL sources keep using replicate.
     "! NB: native SQL bypasses the ABAP client filter (sees all clients).
+    "! iv_own_log: the change log of a trigger target, whose source the caller has
+    "! checked; anything else needs the right of check_native.
     CLASS-METHODS replicate_native
       IMPORTING iv_from     TYPE string
+                iv_own_log  TYPE abap_bool DEFAULT abap_false
                 iv_target   TYPE csequence
                 iv_init     TYPE string DEFAULT ''
                 iv_where    TYPE string DEFAULT ''
@@ -1081,10 +1105,59 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
       |'{ lv_wf }','{ lv_wt }',{ iv_jobs },{ lv_err })| ).
   ENDMETHOD.
 
+  METHOD tables_in.
+    DATA(lv_text) = replace( val = CONV string( iv_text ) pcre = `'(?:[^']|'')*'` with = `''` occ = 0 ).
+    lv_text = replace( val = lv_text pcre = '`(?:[^`]|``)*`' with = `''` occ = 0 ).
+    FIND ALL OCCURRENCES OF PCRE `(?i)\b(?:FROM|JOIN)[\s(]+([\w/$]+)` IN lv_text RESULTS DATA(lt_hit).
+    LOOP AT lt_hit INTO DATA(ls_hit).
+      READ TABLE ls_hit-submatches INTO DATA(ls_sub) INDEX 1.
+      APPEND to_upper( substring( val = lv_text off = ls_sub-offset len = ls_sub-length ) ) TO rt.
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD check_source.
+    DATA(lv_tab) = to_upper( condense( CONV string( iv_tab ) ) ).
+    " A FROM clause could name more tables than the one that is checked.
+    FIND PCRE `^[\w/$]{1,30}$` IN lv_tab.
+    IF sy-subrc <> 0.
+      rv_error = |not the name of a table or view: { lv_tab }|.
+      RETURN.
+    ENDIF.
+    DATA(lt_tab) = VALUE string_table( ( lv_tab ) ).
+    APPEND LINES OF tables_in( iv_params ) TO lt_tab.
+    APPEND LINES OF tables_in( iv_where ) TO lt_tab.
+    LOOP AT lt_tab INTO lv_tab.
+      DATA lv_name TYPE tddat-tabname.
+      DATA lv_group TYPE tddat-cclass.
+      CLEAR lv_group.
+      lv_name = lv_tab.
+      SELECT SINGLE cclass FROM tddat WHERE tabname = @lv_name INTO @lv_group.
+      IF lv_group IS INITIAL. lv_group = '&NC&'. ENDIF.
+      AUTHORITY-CHECK OBJECT 'S_TABU_DIS' ID 'ACTVT' FIELD '03' ID 'DICBERCLS' FIELD lv_group.
+      IF sy-subrc = 0. CONTINUE. ENDIF.
+      AUTHORITY-CHECK OBJECT 'S_TABU_NAM' ID 'ACTVT' FIELD '03' ID 'TABLE' FIELD lv_name.
+      IF sy-subrc = 0. CONTINUE. ENDIF.
+      rv_error = |{ sy-uname } may not display { lv_tab }: neither S_TABU_NAM (ACTVT 03, | &&
+                 |TABLE { lv_tab }) nor S_TABU_DIS (ACTVT 03, DICBERCLS { lv_group })|.
+      RETURN.
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD check_native.
+    AUTHORITY-CHECK OBJECT 'S_TABU_SQL' ID 'ACTVT' FIELD '33' ID 'DBSID' DUMMY
+      ID 'TABLE' FIELD '*' ID 'TABOWNER' FIELD '*'.
+    IF sy-subrc <> 0.
+      rv_error = |{ sy-uname } may not read with native SQL: S_TABU_SQL (ACTVT 33, | &&
+                 |TABLE *, TABOWNER *) is missing|.
+    ENDIF.
+  ENDMETHOD.
+
   METHOD replicate.
     " Also in a parallel worker: it may start late or by hand. Before any cursor,
     " because check_server waits and that commits.
     rs-error = check_server( ).
+    IF rs-error IS NOT INITIAL. RETURN. ENDIF.
+    rs-error = check_source( iv_tab = iv_tab iv_params = iv_params iv_where = iv_where ).
     IF rs-error IS NOT INITIAL. RETURN. ENDIF.
     DATA(ls_desc) = describe_table( iv_tab = iv_tab iv_target = iv_target
                                     iv_columns = iv_columns ).
@@ -1444,6 +1517,8 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     " implementation to get right.
     rs-error = check_server( ).
     IF rs-error IS NOT INITIAL. RETURN. ENDIF.
+    rs-error = check_source( iv_tab = iv_tab iv_params = iv_params iv_where = iv_where ).
+    IF rs-error IS NOT INITIAL. RETURN. ENDIF.
     DATA(ld) = describe_table( iv_tab = iv_tab iv_target = iv_target iv_columns = iv_columns ).
     IF ld-error IS NOT INITIAL.  rs-error = ld-error. RETURN. ENDIF.
     IF ld-keys IS INITIAL.       rs-error = 'parallel load needs a keyed table'. RETURN. ENDIF.
@@ -1606,6 +1681,10 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
   METHOD replicate_native.
     rs-error = check_server( ).
     IF rs-error IS NOT INITIAL. RETURN. ENDIF.
+    IF iv_own_log = abap_false.
+      rs-error = check_native( ).
+      IF rs-error IS NOT INITIAL. RETURN. ENDIF.
+    ENDIF.
     DATA(lv_sql) = |SELECT * FROM { iv_from }|.
     IF iv_where IS NOT INITIAL. lv_sql = |{ lv_sql } WHERE { iv_where }|. ENDIF.
     GET TIME STAMP FIELD DATA(lv_t0).
@@ -1904,6 +1983,8 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
 
   METHOD replicate_portions.
     rs-error = check_server( ).
+    IF rs-error IS NOT INITIAL. RETURN. ENDIF.
+    rs-error = check_source( iv_tab = iv_tab iv_params = iv_params ).
     IF rs-error IS NOT INITIAL. RETURN. ENDIF.
     IF it_portions IS INITIAL.
       rs-error = 'no portions to run'.

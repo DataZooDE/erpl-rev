@@ -18,6 +18,21 @@ but cannot reach the server.
   `ZCL_ERPL_REV_DIAG` again. The rights are in
   [`security.md`](security.md#6a-two-different-users-two-different-authorisations).
 
+## A load needs the right to display its source
+
+Before it reads a table or view, the ABAP side now checks whether the user of the
+load may display it: `S_TABU_NAM` or `S_TABU_DIS`, as `SE16` does. A native source
+needs `S_TABU_SQL`. The rights are in
+[`security.md`](security.md#6a-two-different-users-two-different-authorisations).
+
+**Do this before you upgrade the ABAP objects:** give these rights to each user whose
+loads run in SAP, above all the users of the `ERPL_REV_*` background jobs. Without
+them a load that worked until now fails with `… may not display <table>`, which names
+the right to add. It changes nothing in the target.
+
+The trigger tier also refuses statements from the server that are not its own. The
+ones of this and earlier releases are accepted.
+
 ## `setup` of 2026.12.27 and 2026.12.28 does not notice changed objects
 
 If SAP has the objects of 2026.12.27 or later, `setup` of these two releases says

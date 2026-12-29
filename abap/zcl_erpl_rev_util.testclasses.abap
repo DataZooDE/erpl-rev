@@ -11,6 +11,7 @@
 CLASS ltcl_pipe DEFINITION DEFERRED.
 CLASS ltcl_keys DEFINITION DEFERRED.
 CLASS ltcl_ddl DEFINITION DEFERRED.
+CLASS ltcl_rights DEFINITION DEFERRED.
 CLASS zcl_erpl_rev_util DEFINITION LOCAL FRIENDS ltcl_pipe ltcl_keys ltcl_ddl.
 
 CLASS ltcl_pipe DEFINITION FINAL FOR TESTING
@@ -200,6 +201,74 @@ CLASS ltcl_ddl IMPLEMENTATION.
       cl_abap_unit_assert=>assert_equals(
         act = zcl_erpl_rev_util=>quote_names( lv_list ) exp = lv_list ).
     ENDLOOP.
+  ENDMETHOD.
+
+ENDCLASS.
+
+" The refusals themselves need a user with few rights: scripts/e2e-driver-rights.sh.
+CLASS ltcl_rights DEFINITION FINAL FOR TESTING
+  DURATION SHORT
+  RISK LEVEL HARMLESS.
+  PRIVATE SECTION.
+    METHODS a_source_is_one_name FOR TESTING.
+    METHODS tables_in_a_condition FOR TESTING.
+    METHODS literals_name_no_table FOR TESTING.
+    METHODS only_trigger_tier_statements FOR TESTING.
+ENDCLASS.
+
+CLASS ltcl_rights IMPLEMENTATION.
+
+  METHOD a_source_is_one_name.
+    LOOP AT VALUE string_table( ( `` ) ( `T000 AS a INNER JOIN T006 AS b ON a~mandt = b~mandt` )
+                                ( `T000( p = 1 )` ) ( `T000;` ) ) INTO DATA(lv_bad).
+      cl_abap_unit_assert=>assert_char_cp(
+        act = zcl_erpl_rev_util=>check_source( lv_bad ) exp = 'not the name*' ).
+    ENDLOOP.
+    LOOP AT VALUE string_table( ( `t000` ) ( `/BIC/AFLIGHT` ) ( `I_Currency` ) ) INTO DATA(lv_good).
+      cl_abap_unit_assert=>assert_false( xsdbool(
+        zcl_erpl_rev_util=>check_source( lv_good ) CP 'not the name*' ) ).
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD tables_in_a_condition.
+    cl_abap_unit_assert=>assert_equals(
+      act = zcl_erpl_rev_util=>tables_in(
+              `carrid IN ( SELECT carrid FROM spfli AS p INNER JOIN /bic/x AS x ON 1 = 1 )` &&
+              ` AND EXISTS ( select * from` && cl_abap_char_utilities=>newline && ` ( t000 ) )` )
+      exp = VALUE string_table( ( `SPFLI` ) ( `/BIC/X` ) ( `T000` ) ) ).
+  ENDMETHOD.
+
+  METHOD literals_name_no_table.
+    cl_abap_unit_assert=>assert_initial(
+      zcl_erpl_rev_util=>tables_in( `city = 'from berlin' AND a = 'it''s from x' AND b = ``join y``` ) ).
+  ENDMETHOD.
+
+  METHOD only_trigger_tier_statements.
+    cl_abap_unit_assert=>assert_true( zcl_erpl_rev_cdc=>fits(
+      iv_sql = `CREATE SEQUENCE "ZCDC_SFLIGHT_SEQ" START WITH 1 INCREMENT BY 1`
+      iv_shape = zcl_erpl_rev_cdc=>c_sql_sequence ) ).
+    cl_abap_unit_assert=>assert_true( zcl_erpl_rev_cdc=>fits(
+      iv_sql = `DELETE FROM "ZCDC_SFLIGHT_LOG" WHERE "_SEQ" <= 7`
+      iv_shape = zcl_erpl_rev_cdc=>c_sql_prune ) ).
+    DATA lv_source TYPE string.
+    cl_abap_unit_assert=>assert_true( zcl_erpl_rev_cdc=>fits(
+      EXPORTING
+        iv_sql = `CREATE TRIGGER "ZCDC__BIC_X_D" AFTER DELETE ON "/BIC/X" REFERENCING OLD ROW AS oldr ` &&
+                 `FOR EACH ROW BEGIN INSERT INTO "ZCDC__BIC_X_LOG" ("A","_OP","_SEQ","_TS") VALUES ` &&
+                 `(:oldr."A",'D',"ZCDC__BIC_X_SEQ".NEXTVAL,CURRENT_TIMESTAMP); END`
+        iv_shape = zcl_erpl_rev_cdc=>c_sql_trigger && zcl_erpl_rev_cdc=>c_sql_body
+      IMPORTING ev_name = lv_source ) ).
+    cl_abap_unit_assert=>assert_equals( act = lv_source exp = `/BIC/X` ).
+    " Refused before it reaches the database. Not one of these names exists.
+    LOOP AT VALUE string_table(
+        ( `DROP TABLE "ZERPL_UT_NONE"` )
+        ( `DROP TABLE "ZCDC_UT_NONE_LOG" CASCADE` )
+        ( `CREATE VIEW "ZCDC_UT_NONE_LOG" AS SELECT * FROM "ZERPL_UT_NONE"` ) ) INTO DATA(lv_sql).
+      cl_abap_unit_assert=>assert_char_cp(
+        act = zcl_erpl_rev_cdc=>repair_exec( lv_sql ) exp = 'not a statement*' ).
+    ENDLOOP.
+    cl_abap_unit_assert=>assert_initial(
+      zcl_erpl_rev_cdc=>probe_names( `SELECT MANDT FROM T000` ) ).
   ENDMETHOD.
 
 ENDCLASS.
