@@ -38,7 +38,8 @@ at §2.
 - ADT access to the system (host/port/user/client in `erpl-rev doctor`'s reach),
   a user with `S_DEVELOP` for `setup` (or a Basis owner for the transport path),
   and gateway details for the registration step (§2).
-- A host for the external server (Linux) with network access to the SAP **gateway**
+- A host for the external server (Linux with glibc 2.39 or newer: Ubuntu 24.04,
+  Debian 13, Red Hat 10, or newer) with network access to the SAP **gateway**
   (`sapgw<nr>`, default port 33<nr>).
   **A released bundle needs nothing else** — since `v2026.08.30` the RFC protocol is
   `erpl-proto`, linked statically, and DuckDB is linked statically too: one file, no
@@ -137,11 +138,17 @@ to, and the one other SAP add-ons document.)
    accepting the program ID (no `REGISTRATION denied` in `dev_rd`/SMGW log).
 3. Create the **RFC user** + assign role **`ZERPL_REV_RFC`** (security.md §4).
 
+For a second server at the same system do not repeat the transport or these
+steps. Run `erpl-rev setup --destination ERPL_REV_QA` (or create that destination
+in SM59 like `ERPL_REV`, with its own program ID) and add its `reginfo` line.
+
 ## 3. Install + start the external server
 ```
 # on the server host (as the service account)
 export ERPL_REV_GWHOST=<gateway-host> ERPL_REV_GWSERV=sapgw<nr>
 export ERPL_REV_PROGRAM_ID=ERPL_REV ERPL_REV_DB_PATH=/var/lib/erpl/erpl.duckdb
+# a second server: export ERPL_REV_DESTINATION=ERPL_REV_QA instead of the program ID,
+# with its own ERPL_REV_DB_PATH
 # external publish targets (optional): ATTACH/secrets in an init file (chmod 600)
 ./erpl_rev_server --init-file /etc/erpl/init.sql
 ```
@@ -160,5 +167,7 @@ SAP system upgrade does not touch them. Restart the server on a new binary.
 ## 6. Uninstall
 - Stop + disable the server service; remove `reginfo` line; delete destination
   `ERPL_REV` (SM59) and the RFC user/role.
+- With several servers, [remove one](operations.md#adding-and-removing-a-server) at a
+  time. The ABAP objects go only when the last one is gone.
 - Remove the ABAP objects: delete packages **`ZERPL_CORE`** (and `ZERPL_TEST` on a dev system) — e.g. via a
   transport of copies / object deletion. Non-modifying, so nothing else is affected.

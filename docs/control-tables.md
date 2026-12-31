@@ -38,6 +38,7 @@ existing database with no version bump.
 |---|---|---|
 | `_erpl_rev_schema_version` | migration | which binary applied what, and when |
 | `_erpl_rev_delta_state` | target | method, source, keys, watermark, safety window, cadence, load type, backoff and parking, logging, transform, validation policy, lease and `active_run_id`, APE subscription settings (`subscriber_process`, `chunk_size`, `wireformat`), spill position (`spill_batch`), release override/warning (`allow_unreleased`, `last_warning`), registered column subset (`columns`) |
+| `_erpl_rev_source_def` | spell of a view's text | `source` (the view), `definition` (its text in SAP), `fingerprint`, `first_used_ts`, `last_used_ts`; written before a run of a target and before a full load, for CDS views only. A run's time leads to the text it used |
 | `_erpl_rev_ape_spill` | spilled package | crash-recovery spill for APE_DELTA: `(target, batch_index)` keyed payloads plus the merged position |
 | `_erpl_rev_run_stats` | run | status, counts, duration, watermarks, load type, validation status, lag |
 | `_erpl_rev_cdc` | trigger target | platform, mode, log and trigger table names, position, status, shadow depth, tuning |
@@ -57,11 +58,20 @@ key the target held is not in the new image. Only the first has a source
 timestamp; the others carry `_commit_ts` NULL, because a deletion inferred by
 comparing two images has no moment at the source.
 
+A **SNAPSHOT** target (and `APE_FULL`, which ends in the same merge) logs what the
+comparison found: `I` for a new key, `D` for a key that is gone (carrying the old
+row), and `U` only where a non-key column is distinct from the value the target
+held. A snapshot re-reads every row on every run; unchanged rows are not logged.
+The log is written in the same transaction as the merge. `_commit_ts` is NULL.
+
 A **reload** emits `I` and `D` only. It replaces the target, so every surviving
 row is an insert and the keys that did not come back are deletes; `rows_upd` on
 such a run is 0 for the same reason.
 
-`_run_id` joins to `_erpl_rev_run_stats` on both tiers.
+`_run_id` joins to `_erpl_rev_run_stats` on the watermark and trigger tiers. For
+`SNAPSHOT` and `APE_FULL` it comes from the same sequence, so it is unique and
+increases from merge to merge, but **no statistics row carries it**: that row is
+written by the SAP driver after the merge and gets an id of its own.
 
 `_commit_ts` is when the **source** says the row changed; `_applied_at` is when
 erpl-rev wrote it. Two columns, not one: the difference between them is the
@@ -71,7 +81,7 @@ counter watermark, or a snapshot row — so latency for those targets is honestl
 unmeasurable rather than reported as zero.
 
 The log table appears on a target's **first successful cycle**, not at
-registration — both replication tiers provision it inside the transaction that
+registration — every method that keeps one provisions it inside the transaction that
 first writes to it, so a target whose first cycle fails has none. Readers treat
 absence as "nothing has been logged yet": `sub advance` publishes nothing, the
 retention pass prunes nothing, and the latency view reports no samples. From
@@ -115,6 +125,13 @@ existing database without a migration:
 Prometheus endpoint and the ABAP ALV report all read — so four surfaces cannot
 disagree about whether a target is healthy. The per-target change logs
 (`_erpl_rev_log_<target>`) are the fourth reading surface, for subscribers.
+
+## The server's name
+
+The view `erpl_rev_server(destination, program_id)` says which server last started
+on this database. Commands read it to find their server. A server with another
+name refuses to start on the database until the view is dropped. A database from
+before has no view and counts as `ERPL_REV`.
 
 ## Naming
 

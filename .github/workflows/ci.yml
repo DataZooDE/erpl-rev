@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 env:
-  DUCKDB_VERSION: "1.5.5"
+  DUCKDB_VERSION: "2.0.1"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -94,7 +94,7 @@ jobs:
     # nobody ships.
     name: Build server + run tests (macOS)
     timeout-minutes: 50
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 

@@ -1,6 +1,10 @@
 #include "db_client.hpp"
 
+#include <filesystem>
+
 #include "cli_common.hpp"
+#include "duckdb.hpp"
+#include "json_util.hpp"
 
 namespace erpl_rev::dbc {
 
@@ -27,7 +31,8 @@ std::string SqlIdentifier(const std::string &v) {
 }
 
 Endpoint Detect(const std::string &db_flag, const std::string &quack_url_flag,
-                const std::string &quack_token_flag) {
+                const std::string &quack_token_flag,
+                const std::string &destination) {
     Endpoint e;
 
     auto token_for = [&](const std::string &from_state) {
@@ -56,20 +61,77 @@ Endpoint Detect(const std::string &db_flag, const std::string &quack_url_flag,
     // so a crashed server does not leave the CLI dialling a listener that is
     // no longer there.
     cli::ServerState st;
-    if (cli::ReadServerState(st)) {
+    if (cli::FindServerState(destination, st, e.error)) {
         e.kind = Endpoint::Kind::Quack;
         e.uri = st.quack_listen;
         e.token = token_for(st.quack_token);
+        e.destination = st.destination;
         e.why = "using the running server at " + e.uri + " (pid " +
                 std::to_string(st.pid) + ")";
         return e;
     }
 
+    if (!e.error.empty()) {
+        e.why = e.error;
+        return e;
+    }
+
     e.kind = Endpoint::Kind::LocalFile;
     e.db_path = cli::Env("ERPL_REV_DB_PATH");
-    if (e.db_path.empty()) e.db_path = "erpl-rev.duckdb";
+    if (e.db_path.empty()) e.db_path = cli::DefaultDbPath(destination);
     e.why = "opening " + e.db_path + " directly (no server running)";
     return e;
+}
+
+namespace {
+
+std::string NameIn(const QueryResult &r) {
+    return json::ParseRows("[" + r.rows.at(0) + "]").at(0).at(0).value;
+}
+
+} // namespace
+
+std::string DatabaseOwner(const std::string &path) {
+    std::error_code ec;
+    if (path.empty() || !std::filesystem::exists(path, ec)) return "";
+    duckdb::DBConfig config;
+    config.options.access_mode = duckdb::AccessMode::READ_ONLY;
+    duckdb::DuckDB db(path, &config);
+    duckdb::Connection con(db);
+    auto r = con.Query("SELECT destination FROM erpl_rev_server");
+    // No view: a new database, or one of an older server.
+    if (r->HasError() || r->RowCount() == 0) return "";
+    return r->Collection().GetRows().GetValue(0, 0).ToString();
+}
+
+void RefuseForeignDatabase(const std::string &owner, const std::string &destination) {
+    if (owner.empty() || owner == destination) return;
+    throw std::runtime_error(
+        "This database belongs to the server " + owner + ". Give " + destination +
+        " its own file with --db (or ERPL_REV_DB_PATH). If it is a copy that you made on "
+        "purpose, take the old name out first: erpl-rev sql --db <file> --destination " +
+        owner + " \"DROP VIEW erpl_rev_server\"");
+}
+
+void WriteServerView(DuckDbBridge &db, const std::string &destination,
+                     const std::string &program_id) {
+    std::string other;
+    try {
+        other = NameIn(db.Query("SELECT destination FROM erpl_rev_server"));
+    } catch (const std::exception &) {
+        // No view: a new database, or one of an older server.
+    }
+    RefuseForeignDatabase(other, destination);
+    db.Execute("CREATE OR REPLACE VIEW erpl_rev_server AS SELECT " + SqlLiteral(destination) +
+               " AS destination, " + SqlLiteral(program_id) + " AS program_id");
+}
+
+std::string ServerDestination(Db &db) {
+    try {
+        return NameIn(db.Query("SELECT destination FROM erpl_rev_server"));
+    } catch (const std::exception &) {
+        return cli::kDefaultDestination;
+    }
 }
 
 Db::~Db() = default;
@@ -79,6 +141,7 @@ Db &Db::operator=(Db &&) noexcept = default;
 Db Db::Open(const Endpoint &e) {
     Db d;
     d.ep_ = e;
+    if (!e.error.empty()) throw ConnectError(e.error);
 
     if (e.kind == Endpoint::Kind::LocalFile) {
         try {

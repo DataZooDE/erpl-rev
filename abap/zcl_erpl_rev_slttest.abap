@@ -52,7 +52,7 @@ CLASS zcl_erpl_rev_slttest IMPLEMENTATION.
                  iv_tab = 'SFLIGHT' iv_target = 'slt_proj'
                  iv_columns = 'CARRID CONNID FLDATE PRICE' ).
     ok( cond = xsdbool( d1-error IS INITIAL ) what = 'proj_describe_noerr' detail = d1-error ).
-    ok( cond = xsdbool( d1-ddl CS 'FLDATE DATE' ) what = 'proj_fldate_date' detail = d1-ddl ).
+    ok( cond = xsdbool( d1-ddl CS '"FLDATE" DATE' ) what = 'proj_fldate_date' detail = d1-ddl ).
     ok( cond = xsdbool( d1-ddl CS 'DECIMAL' ) what = 'proj_price_decimal' detail = d1-ddl ).
     ok( cond = xsdbool( d1-ddl NS 'PLANETYPE' ) what = 'proj_ddl_no_planetype' detail = d1-ddl ).
     ok( cond = xsdbool( d1-added_keys CS 'MANDT' ) what = 'proj_added_mandt' detail = d1-added_keys ).

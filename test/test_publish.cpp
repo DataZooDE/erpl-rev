@@ -25,8 +25,8 @@ namespace {
 std::string Scalar(duckdb::Connection &con, const std::string &sql) {
     auto r = con.Query(sql);
     REQUIRE_FALSE(r->HasError());
-    if (r->RowCount() == 0 || r->GetValue(0, 0).IsNull()) return "";
-    return r->GetValue(0, 0).ToString();
+    if (r->RowCount() == 0 || r->Collection().GetRows().GetValue(0, 0).IsNull()) return "";
+    return r->Collection().GetRows().GetValue(0, 0).ToString();
 }
 void Exec(duckdb::Connection &con, const std::string &sql) {
     auto r = con.Query(sql);
@@ -279,4 +279,23 @@ TEST_CASE("retention: a window actually works against a real log", "[publish]") 
 
     // ...and a zero window, with no subscriptions to wait for, prunes it.
     CHECK(Retain(con, "t", 0) > 0);
+}
+
+TEST_CASE("subscription: advance publishes columns named like SQL words", "[publish][quoted]") {
+    duckdb::DuckDB db(nullptr);
+    duckdb::Connection con(db);
+    schema::Migrate(con, "test");
+    const std::string cols = "(\"order\" INTEGER, \"primary\" VARCHAR, \"/bic/zf\" VARCHAR)";
+    Exec(con, "CREATE TABLE t" + cols);
+    Exec(con, "CREATE TABLE sink1" + cols);
+    Exec(con, "INSERT INTO _erpl_rev_delta_state (target, method, source_from, keys, cadence, "
+              "status, log_enabled) VALUES ('t','WATERMARK','T','ORDER','manual','IDLE',true)");
+    const auto b = cycle::Begin(con, "t", LoadType::Delta, 1788609600);
+    Exec(con, "CREATE TABLE " + b.stage_table + cols);
+    Exec(con, "INSERT INTO " + b.stage_table + " VALUES (1,'a','x')");
+    cycle::Commit(con, "t", b.run_id, {1});
+    CreateSubscription(con, "s1", "t", "TABLE:sink1:APPEND");
+
+    CHECK(Advance(con, "s1").published == 1);
+    CHECK(Scalar(con, "SELECT \"primary\" || \"/bic/zf\" FROM sink1") == "ax");
 }

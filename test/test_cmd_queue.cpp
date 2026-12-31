@@ -252,3 +252,50 @@ TEST_CASE("args: set-wm and preview", "[args]") {
     // A value-taking flag with no value must not swallow the next subcommand.
     CHECK(cmd::UnknownFlag({"preview", "t", "--rows"}, "sync preview").empty());
 }
+
+// Two `sync run` at once share one queue: the other CLI's driver may have
+// claimed this CLI's command and still be executing it.
+TEST_CASE("a command another driver is still running is waited for", "[queue][concurrency]") {
+    using namespace std::chrono_literals;
+    int reads = 0;
+    auto read = [&](cmd::CommandState &s) {
+        s.status = ++reads < 4 ? "RUNNING" : "DONE";
+        s.result = reads < 4 ? "" : "rows=1";
+        return true;
+    };
+    cmd::CommandState st;
+    REQUIRE(cmd::AwaitCommand(read, st, 5s, 1ms));
+    CHECK(st.status == "DONE");
+    CHECK(st.result == "rows=1");
+}
+
+TEST_CASE("waiting for a command is bounded, and PENDING is not waited for",
+          "[queue][concurrency]") {
+    using namespace std::chrono_literals;
+    cmd::CommandState st;
+    REQUIRE(cmd::AwaitCommand([](cmd::CommandState &s) { s.status = "RUNNING"; return true; },
+                              st, 20ms, 1ms));
+    CHECK(st.status == "RUNNING");
+
+    int reads = 0;
+    REQUIRE(cmd::AwaitCommand(
+        [&](cmd::CommandState &s) { ++reads; s.status = "PENDING"; return true; }, st, 5s, 1ms));
+    CHECK(reads == 1);
+
+    CHECK_FALSE(cmd::AwaitCommand([](cmd::CommandState &) { return false; }, st, 5s, 1ms));
+}
+
+// `--json` is accepted by every command verb; it has to mean something there.
+TEST_CASE("--json acts as --format json, and an explicit --format wins", "[cli]") {
+    auto parse = [](const std::vector<std::string> &args) {
+        cmd::Options o;
+        for (size_t i = 0; i < args.size(); ++i)
+            REQUIRE(cmd::ParseOption(args[i], [&] { return args[++i]; }, o));
+        return o.format;
+    };
+    CHECK(parse({"--json"}) == render::Format::Json);
+    CHECK(parse({"--format", "csv", "--json"}) == render::Format::Csv);
+    CHECK(parse({"--json", "--format", "csv"}) == render::Format::Csv);
+    CHECK(parse({"--format", "table", "--json"}) == render::Format::Table);
+    CHECK(parse({"--quiet"}) == render::Format::Table);
+}

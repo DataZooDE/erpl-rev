@@ -1,8 +1,10 @@
 # Running erpl-rev
 
 The day-to-day runbook. Anything here that makes SAP *do* something goes through the
-SAP command queue, so it needs no `S_DEVELOP` and no generated ABAP, and it is
-recorded. The read-only ones — `sync ls`, `sync show`, `top` — read DuckDB directly,
+SAP command queue, so it needs no right to create ABAP and no generated ABAP, and it is
+recorded. It does need the right to
+[start the driver class](security.md#6a-two-different-users-two-different-authorisations),
+except with `--queue-only`. The read-only ones — `sync ls`, `sync show`, `top` — read DuckDB directly,
 do not contact SAP at all, and never prompt for SAP credentials.
 
 ## Registering a target
@@ -60,8 +62,8 @@ erpl-rev sync set-wm sales --wm-value 20260101000000   # re-deliver a window
 `set-wm` records a run of its own. A watermark that moved with no record of who
 moved it is the hardest kind of replication question to answer later.
 
-**A reload will not empty a target by accident**: an `F` whose read produced no rows
-is refused rather than deleting a replica because a filter matched nothing. Set
+**A reload will not empty a target by accident**: an `F`, `SNAPSHOT` or `APE_FULL` run
+whose read produced no rows is refused rather than deleting a replica because a filter matched nothing. Set
 `allow_empty_reload` when the source really has been emptied — the reasoning is in
 [`delta.md`](delta.md).
 
@@ -128,6 +130,20 @@ rows are missing.
 `repair` recreates only the objects the probe found missing. It does not re-run
 the provisioning, which would recreate the shadow table and reset the position,
 discarding every change captured since.
+
+## Adding and removing a server
+
+Adding is described in [`server.md`](server.md#a-second-server-at-the-same-sap-system).
+To remove `ERPL_REV_QA`, in this order, with the server still running:
+
+```bash
+erpl-rev sync schedule --remove --destination ERPL_REV_QA
+erpl-rev daemon stop --destination ERPL_REV_QA
+erpl-rev sync drop <target> --destination ERPL_REV_QA     # APE targets: erases the subscription
+```
+
+Then tear down its trigger targets (ABAP lines in [`cdc.md`](cdc.md#with-a-second-server)),
+stop the server, delete the destination in SM59 and its `reginfo` line.
 
 ## Watching it
 
@@ -218,7 +234,7 @@ The release gate and the full test lanes are in [`testing.md`](testing.md).
 | Target never runs | `status = BLOCKED` | the registration cannot run; fix it and re-register |
 | Target runs, no rows | cadence is `manual`, or nothing changed | `sync run <target>` to force one |
 | `parked_until` set | repeated failures | read `last_error`, fix, then `sync unpark` |
-| Reload refused | it staged no rows against a non-empty target | check the source filter; set `allow_empty_reload` if the source really is empty |
+| Reload or snapshot refused | the source gave no rows while the target holds some | check the source filter; set `allow_empty_reload` if the source really is empty |
 | Subscriber sees nothing | the target has no change log | register with `--log`; the log starts at the next cycle |
 | `cdc status` INCONSISTENT | a trigger is missing or invalid | `cdc repair --target T` — the position survives |
 | Validation FAILED | the replica diverged | the run names the first mismatching row; repair with `--load-type F` |
@@ -228,7 +244,9 @@ The release gate and the full test lanes are in [`testing.md`](testing.md).
 | APE stale batch index | a cycle counter restarted below the merged position | do not retry blindly — check for a second server/DB writing the same target |
 | APE subset drift | registered `--columns` changed since the target was built | `sync drop` + re-register with the intended set |
 | `erase unverified` after drop | SAP erasure could not be confirmed | local registration is removed; verify the subscription in SAP (`DHAPE_SUBSCR`) and erase it there if it survives |
+| "SAP did not start the driver class" | the user may not start `ZCL_ERPL_REV_CLIDRV` | grant the [two rights](security.md#6a-two-different-users-two-different-authorisations), or use `--queue-only`; the command was taken back, so run it again |
 | Daemon not ticking | see [daemon.md](daemon.md) | |
+| `Table ... __snap does not exist`, or rows in the wrong database | two servers under one program ID | stop one, or [give it its own name](server.md#a-second-server-at-the-same-sap-system) |
 
 Everything above is visible in `erpl_rev_run_stats` and
 `_erpl_rev_delta_state`; [control-tables.md](control-tables.md) documents both.

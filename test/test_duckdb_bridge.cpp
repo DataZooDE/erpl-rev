@@ -1,10 +1,14 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
+#include "cycle.hpp"
 #include "duckdb_bridge.hpp"
 #include "json_util.hpp"
 #include "sxml_binary.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <string>
 #include <thread>
@@ -1094,16 +1098,276 @@ TEST_CASE("IngestBxml MERGE: delete-miss is a no-op, update-miss inserts, insert
     REQUIRE(db.Query("SELECT v FROM e1 WHERE id=3").rows[0] == R"({"v":"c"})");     // U inserted
 }
 
-TEST_CASE("SnapshotMerge: empty staging deletes all; fresh target inserts all",
+// --- SNAPSHOT: the source grew or shrank after registration ------------------
+
+namespace {
+void RegisterSnapshot(DuckDbBridge &db, const std::string &target, bool log,
+                      const std::string &columns = "") {
+    db.Execute("INSERT INTO _erpl_rev_delta_state "
+               "(target, method, source_from, keys, log_enabled, columns) VALUES ('" +
+               target + "','SNAPSHOT','SRC','id'," + (log ? "true" : "false") + "," +
+               (columns.empty() ? "NULL" : "'" + columns + "'") + ")");
+}
+}  // namespace
+
+TEST_CASE("SnapshotMerge: a new source column is added and filled in the same run",
+          "[bridge][snapshot][schema]") {
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE ns(id INTEGER PRIMARY KEY, v VARCHAR)");
+    db.Execute("INSERT INTO ns VALUES (1,'a'),(2,'b')");
+    RegisterSnapshot(db, "ns", false);
+    db.Execute("CREATE TABLE ns__snap(id INTEGER, v VARCHAR, amount DECIMAL(13,2), "
+               "raw BLOB)");
+    db.Execute("INSERT INTO ns__snap VALUES (1,'a',1.50,'x'::BLOB),(3,'c',3.25,NULL)");
+
+    auto res = db.SnapshotMerge("ns", "ns__snap", {"id"});
+
+    CHECK(res.added_columns == std::vector<std::string>{"amount", "raw"});
+    CHECK(res.ins == 1);
+    CHECK(res.del == 1);
+    auto r = db.Query("SELECT id, v, amount, CAST(raw AS VARCHAR) AS raw FROM ns ORDER BY id");
+    REQUIRE(r.rows.size() == 2);
+    CHECK(r.rows[0] == R"({"id":1,"v":"a","amount":1.50,"raw":"x"})");
+    CHECK(r.rows[1] == R"({"id":3,"v":"c","amount":3.25,"raw":null})");
+    auto t = db.Query("SELECT data_type AS t FROM duckdb_columns() "
+                      "WHERE table_name='ns' AND column_name='amount'");
+    CHECK(t.rows[0] == R"x({"t":"DECIMAL(13,2)"})x");
+}
+
+TEST_CASE("SnapshotMerge: a column the source no longer has is refused by name",
+          "[bridge][snapshot][schema]") {
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE gone(id INTEGER PRIMARY KEY, v VARCHAR, dropped_col VARCHAR)");
+    db.Execute("INSERT INTO gone VALUES (1,'a','keep me')");
+    RegisterSnapshot(db, "gone", true);
+    // `fresh` is new at the same time: a refused merge must not half-widen.
+    db.Execute("CREATE TABLE gone__snap(id INTEGER, v VARCHAR, fresh VARCHAR)");
+    db.Execute("INSERT INTO gone__snap VALUES (2,'b','n')");
+
+    REQUIRE_THROWS_WITH(db.SnapshotMerge("gone", "gone__snap", {"id"}),
+                        Catch::Matchers::ContainsSubstring("dropped_col") &&
+                            Catch::Matchers::ContainsSubstring("gone"));
+
+    auto r = db.Query("SELECT * FROM gone");
+    REQUIRE(r.rows.size() == 1);
+    CHECK(r.rows[0] == R"({"id":1,"v":"a","dropped_col":"keep me"})");
+    CHECK(db.Query("SELECT count(*) AS c FROM duckdb_tables() "
+                   "WHERE table_name LIKE '_erpl_rev_log_%'").rows[0] == R"({"c":0})");
+}
+
+TEST_CASE("SnapshotMerge: a registered column subset is not widened",
+          "[bridge][snapshot][schema]") {
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE sub(id INTEGER PRIMARY KEY, v VARCHAR)");
+    RegisterSnapshot(db, "sub", false, "id,v");
+    db.Execute("CREATE TABLE sub__snap(id INTEGER, v VARCHAR, other VARCHAR)");
+    db.Execute("INSERT INTO sub__snap VALUES (1,'a','not wanted')");
+
+    auto res = db.SnapshotMerge("sub", "sub__snap", {"id"});
+
+    CHECK(res.added_columns.empty());
+    CHECK(db.Query("SELECT * FROM sub").rows[0] == R"({"id":1,"v":"a"})");
+}
+
+// --- SNAPSHOT: the change log ------------------------------------------------
+
+TEST_CASE("SnapshotMerge: a log-enabled target records exactly the real changes",
+          "[bridge][snapshot][log]") {
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE MY_t(id INTEGER PRIMARY KEY, v VARCHAR, n INTEGER)");
+    db.Execute("INSERT INTO MY_t VALUES (1,'a',1),(2,'b',NULL),(3,'c',3),(4,NULL,NULL)");
+    RegisterSnapshot(db, "MY_t", true);
+    const std::string log = cycle::ChangeLogName("MY_t");
+    auto load = [&] {
+        db.Execute("CREATE TABLE my_t__snap(id INTEGER, v VARCHAR, n INTEGER)");
+        // 1 unchanged, 2 NULL -> value, 3 gone, 4 unchanged (all NULL), 5 new.
+        db.Execute("INSERT INTO my_t__snap VALUES (1,'a',1),(2,'b',7),(4,NULL,NULL),(5,'e',5)");
+    };
+
+    load();
+    db.SnapshotMerge("MY_t", "my_t__snap", {"id"});
+
+    auto r = db.Query("SELECT _op, id, v, n FROM " + log + " ORDER BY id");
+    REQUIRE(r.rows.size() == 3);
+    CHECK(r.rows[0] == R"({"_op":"U","id":2,"v":"b","n":7})");
+    CHECK(r.rows[1] == R"({"_op":"D","id":3,"v":"c","n":3})");   // the old image
+    CHECK(r.rows[2] == R"({"_op":"I","id":5,"v":"e","n":5})");
+    CHECK(db.Query("SELECT count(DISTINCT _seq) AS s, count(DISTINCT _run_id) AS r, "
+                   "count(_run_id) AS nr, count(_commit_ts) AS c, count(_applied_at) AS a "
+                   "FROM " + log).rows[0] == R"({"s":3,"r":1,"nr":3,"c":0,"a":3})");
+
+    // The same snapshot again changes nothing, so it logs nothing.
+    load();
+    db.SnapshotMerge("MY_t", "my_t__snap", {"id"});
+    CHECK(db.Query("SELECT count(*) AS c FROM " + log).rows[0] == R"({"c":3})");
+
+    // A later change gets a later _seq and another _run_id.
+    db.Execute("CREATE TABLE my_t__snap(id INTEGER, v VARCHAR, n INTEGER)");
+    db.Execute("INSERT INTO my_t__snap VALUES (1,'A',1),(2,'b',7),(4,NULL,NULL),(5,'e',5)");
+    db.SnapshotMerge("MY_t", "my_t__snap", {"id"});
+    CHECK(db.Query("SELECT count(*) AS c FROM " + log + " WHERE id=1 AND _op='U' "
+                   "AND _seq > (SELECT max(_seq) FROM " + log + " WHERE id<>1) "
+                   "AND _run_id > (SELECT max(_run_id) FROM " + log + " WHERE id<>1)")
+              .rows[0] == R"({"c":1})");
+}
+
+TEST_CASE("SnapshotMerge: an enabled log is created empty when nothing changed",
+          "[bridge][snapshot][log]") {
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE quiet(id INTEGER PRIMARY KEY, v VARCHAR)");
+    db.Execute("INSERT INTO quiet VALUES (1,'a')");
+    db.Execute("CREATE TABLE quiet__snap(id INTEGER, v VARCHAR)");
+    db.Execute("INSERT INTO quiet__snap VALUES (1,'a')");
+    RegisterSnapshot(db, "quiet", true);
+
+    db.SnapshotMerge("quiet", "quiet__snap", {"id"});
+
+    CHECK(db.Query("SELECT count(*) AS c FROM " + cycle::ChangeLogName("quiet")).rows[0] ==
+          R"({"c":0})");
+}
+
+TEST_CASE("SnapshotMerge: without log_enabled no log is written", "[bridge][snapshot][log]") {
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE nolog(id INTEGER PRIMARY KEY, v VARCHAR)");
+    db.Execute("CREATE TABLE nolog__snap(id INTEGER, v VARCHAR)");
+    db.Execute("INSERT INTO nolog__snap VALUES (1,'a')");
+    RegisterSnapshot(db, "nolog", false);
+
+    db.SnapshotMerge("nolog", "nolog__snap", {"id"});
+
+    CHECK(db.Query("SELECT count(*) AS c FROM duckdb_tables() "
+                   "WHERE table_name LIKE '_erpl_rev_log_%'").rows[0] == R"({"c":0})");
+}
+
+TEST_CASE("SnapshotMerge: a new column reaches an existing change log",
+          "[bridge][snapshot][log][schema]") {
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE Grow_T(id INTEGER PRIMARY KEY, v VARCHAR)");
+    RegisterSnapshot(db, "Grow_T", true);
+    const std::string log = cycle::ChangeLogName("Grow_T");
+    db.Execute("CREATE TABLE grow_t__snap(id INTEGER, v VARCHAR)");
+    db.Execute("INSERT INTO grow_t__snap VALUES (1,'a'),(2,'b')");
+    db.SnapshotMerge("Grow_T", "grow_t__snap", {"id"});
+
+    db.Execute("CREATE TABLE grow_t__snap(id INTEGER, v VARCHAR, w INTEGER)");
+    db.Execute("INSERT INTO grow_t__snap VALUES (1,'a',10),(2,'b',NULL)");
+    db.SnapshotMerge("Grow_T", "grow_t__snap", {"id"});
+
+    auto r = db.Query("SELECT _op, id, w FROM " + log + " ORDER BY _seq");
+    REQUIRE(r.rows.size() == 3);
+    // Row 1 got a value in the new column; row 2 is NULL there as before.
+    CHECK(r.rows[2] == R"({"_op":"U","id":1,"w":10})");
+}
+
+TEST_CASE("SnapshotMerge: a read that gave no rows does not empty the target",
+          "[bridge][snapshot][edge]") {
+    // A wrong filter, a wrong client or a missing right all look like an empty
+    // source. The reader cannot tell them apart from a source that really is
+    // empty, so the target stays unless its registration says otherwise.
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE es(id INTEGER PRIMARY KEY, v VARCHAR)");
+    db.Execute("INSERT INTO es VALUES (1,'a'),(2,'b')");
+    const std::string registration = GENERATE(
+        std::string(),                                     // not registered
+        "INSERT INTO _erpl_rev_delta_state (target, method, source_from, keys) "
+        "VALUES ('es','SNAPSHOT','SRC','id')",
+        "INSERT INTO _erpl_rev_delta_state (target, method, source_from, keys, "
+        "allow_empty_reload) VALUES ('es','APE_FULL','SRC','id',false)");
+    if (!registration.empty()) db.Execute(registration);
+    // The column the source gained must not reach the target either.
+    db.Execute("CREATE TABLE es__snap(id INTEGER PRIMARY KEY, v VARCHAR, w INTEGER)");
+
+    REQUIRE_THROWS_WITH(db.SnapshotMerge("es", "es__snap", {"id"}),
+                        Catch::Matchers::ContainsSubstring("no rows") &&
+                            Catch::Matchers::ContainsSubstring("es holds 2") &&
+                            Catch::Matchers::ContainsSubstring("--allow-empty-reload"));
+    auto r = db.Query("SELECT * FROM es ORDER BY id");
+    REQUIRE(r.columns.size() == 2);
+    REQUIRE(r.rows.size() == 2);
+}
+
+TEST_CASE("SnapshotMerge: a stage emptied by another run does not empty the target",
+          "[bridge][snapshot][edge]") {
+    // A run whose lease ran out can still be merging while the next one creates
+    // the shared stage again, empty at first. Check and merge see one state.
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE es AS SELECT i::INTEGER AS id, 'a' AS v FROM range(200000) r(i)");
+    db.Execute("ALTER TABLE es ADD PRIMARY KEY (id)");
+    db.Execute("CREATE TABLE es_source AS FROM es");
+    auto rows = [&] {
+        const auto r = db.Query("SELECT count(*) AS c FROM es").rows.at(0);
+        return std::stoll(r.substr(r.find_first_of("0123456789")));
+    };
+    long long left = 200000;
+    // The other run comes a little later each time, so that some of the rounds
+    // fall between the check and the merge.
+    for (int round = 0; left == 200000 && round < 60; round++) {
+        db.Execute("CREATE OR REPLACE TABLE es__snap AS FROM es_source");
+        std::thread other([&] {
+            std::this_thread::sleep_for(std::chrono::microseconds(250 * round));
+            try {
+                db.Execute("CREATE OR REPLACE TABLE es__snap AS FROM es_source LIMIT 0");
+            } catch (const std::exception &) {   // the merge dropped it meanwhile
+            }
+        });
+        try {
+            db.SnapshotMerge("es", "es__snap", {"id"});
+        } catch (const std::exception &) {       // refused, or in conflict with the other run
+        }
+        other.join();
+        left = rows();
+    }
+    CHECK(left == 200000);
+}
+
+TEST_CASE("Ingest: rows for a full reload keep the lease of its target",
+          "[bridge][snapshot][edge]") {
+    // A reload may read for longer than the lease lasts (600 s). A second run
+    // would then create the shared stage again under the first one.
+    DuckDbBridge db;
+    db.Execute("INSERT INTO _erpl_rev_delta_state (target, method, source_from, keys, status, lease_ts) "
+               "VALUES ('Big','SNAPSHOT','SRC','id','RUNNING', now() - INTERVAL 500 SECOND), "
+               "('done','SNAPSHOT','SRC','id','IDLE', now() - INTERVAL 500 SECOND), "
+               "('other','WATERMARK','SRC','id','RUNNING', now() - INTERVAL 500 SECOND)");
+    for (const char *t : {"Big__snap", "done__snap", "other"})
+        db.Ingest(t, "[{\"id\":1}]", IngestMode::Insert, {}, "", "",
+                  std::string("CREATE TABLE ") + t + "(id INTEGER)");
+    CHECK(db.Query("SELECT target FROM _erpl_rev_delta_state "
+                   "WHERE lease_ts > now() - INTERVAL 60 SECOND").rows ==
+          std::vector<std::string>{"{\"target\":\"Big\"}"});
+}
+
+TEST_CASE("SnapshotMerge: the registration counts in any spelling of the target",
+          "[bridge][snapshot][edge]") {
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE es(id INTEGER PRIMARY KEY, v VARCHAR)");
+    db.Execute("INSERT INTO es VALUES (1,'a')");
+    db.Execute("INSERT INTO _erpl_rev_delta_state (target, method, source_from, keys, "
+               "allow_empty_reload) VALUES ('es','SNAPSHOT','SRC','id',true)");
+    db.Execute("CREATE TABLE es__snap(id INTEGER PRIMARY KEY, v VARCHAR)");
+    REQUIRE(db.SnapshotMerge("ES", "es__snap", {"id"}).del == 1);
+}
+
+TEST_CASE("SnapshotMerge: allow_empty_reload lets an empty source empty the target",
           "[bridge][snapshot][edge]") {
     DuckDbBridge db;
     db.Execute("CREATE TABLE es(id INTEGER PRIMARY KEY, v VARCHAR)");
     db.Execute("INSERT INTO es VALUES (1,'a'),(2,'b')");
-    db.Execute("CREATE TABLE es__snap(id INTEGER PRIMARY KEY, v VARCHAR)");   // empty snapshot
-    auto r1 = db.SnapshotMerge("es", "es__snap", {"id"});
-    REQUIRE(r1.del == 2); REQUIRE(r1.ins == 0); REQUIRE(r1.upd == 0);
+    db.Execute("INSERT INTO _erpl_rev_delta_state (target, method, source_from, keys, "
+               "allow_empty_reload) VALUES ('es','SNAPSHOT','SRC','id',true)");
+    db.Execute("CREATE TABLE es__snap(id INTEGER PRIMARY KEY, v VARCHAR)");
+    auto r = db.SnapshotMerge("es", "es__snap", {"id"});
+    REQUIRE(r.del == 2); REQUIRE(r.ins == 0); REQUIRE(r.upd == 0);
     REQUIRE(db.Query("SELECT count(*) AS c FROM es").rows[0] == R"({"c":0})");
-    // now a snapshot that adds two fresh rows
+}
+
+TEST_CASE("SnapshotMerge: the first load of an empty source works; rows insert after it",
+          "[bridge][snapshot][edge]") {
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE es(id INTEGER PRIMARY KEY, v VARCHAR)");
+    db.Execute("CREATE TABLE es__snap(id INTEGER PRIMARY KEY, v VARCHAR)");
+    auto r1 = db.SnapshotMerge("es", "es__snap", {"id"});
+    REQUIRE(r1.del == 0); REQUIRE(r1.ins == 0); REQUIRE(r1.upd == 0);
     db.Execute("CREATE TABLE es__snap(id INTEGER PRIMARY KEY, v VARCHAR)");
     db.Execute("INSERT INTO es__snap VALUES (5,'e'),(6,'f')");
     auto r2 = db.SnapshotMerge("es", "es__snap", {"id"});
@@ -1142,4 +1406,130 @@ TEST_CASE("SnapshotMerge: all-key table (no non-key columns to update)",
     REQUIRE(r.ins == 1); REQUIRE(r.del == 1); REQUIRE(r.upd == 1);
     REQUIRE(db.Query("SELECT count(*) AS c FROM ek").rows[0] == R"({"c":2})");
     REQUIRE(db.Query("SELECT count(*) AS c FROM ek WHERE a=3 AND b=3").rows[0] == R"({"c":1})");
+}
+
+// --- Column names that are SQL words (T006 has PRIMARY) or carry a slash ----
+
+namespace {
+// What the server creates itself: lower case. And what ABAP sends: upper case.
+const std::string kAwkwardCols =
+    "(\"order\" VARCHAR, \"/bic/zf\" VARCHAR, \"primary\" VARCHAR, \"group\" DATE, "
+    "PRIMARY KEY(\"order\",\"/bic/zf\"))";
+const std::string kAbapDdl =
+    "CREATE TABLE IF NOT EXISTS a(\"ORDER\" VARCHAR, \"/BIC/ZF\" VARCHAR, \"PRIMARY\" VARCHAR, "
+    "\"GROUP\" DATE, PRIMARY KEY (\"ORDER\",\"/BIC/ZF\"))";
+const std::vector<std::string> kAwkwardKeys = {"ORDER", "/BIC/ZF"};
+
+std::string AwkwardDump(DuckDbBridge &db) {
+    std::string out;
+    for (const auto &r : db.Query("SELECT * FROM a ORDER BY \"order\"").rows) out += r + "\n";
+    return out;
+}
+}  // namespace
+
+TEST_CASE("Ingest JSON: columns named like SQL words", "[bridge][ingest][quoted]") {
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE a" + kAwkwardCols);
+    db.Ingest("a", R"([{"order":"1","/bic/zf":"x","primary":"p","group":null}])",
+              IngestMode::Insert, {}, "", "", "");
+    db.Ingest("a", R"([{"order":"1","/bic/zf":"x","primary":"q","group":null}])",
+              IngestMode::Upsert, kAwkwardKeys, "", "", "");
+    CHECK(AwkwardDump(db) == R"({"order":"1","/bic/zf":"x","primary":"q","group":null})" "\n");
+}
+
+TEST_CASE("IngestBxml: columns named like SQL words, insert, upsert and merge",
+          "[bridge][ingest][bxml][quoted]") {
+    DuckDbBridge db;
+    sxml::Table t;
+    t.columns = {"ORDER", "/BIC/ZF", "PRIMARY", "GROUP"};
+    t.rows = {{"1", "x", "a", "2024-01-15"}, {"2", "x", "b", "0000-00-00"}};
+    CHECK(db.IngestBxml("a", sxml::Encode("DATA", t), IngestMode::Insert, {}, "", "",
+                        kAbapDdl) == 2);
+
+    t.rows = {{"1", "x", "a2", "0000-00-00"}, {"3", "x", "c", "2024-03-01"}};
+    db.IngestBxml("a", sxml::Encode("DATA", t), IngestMode::Upsert, kAwkwardKeys, "", "", "");
+    CHECK(AwkwardDump(db) ==
+          R"({"ORDER":"1","/BIC/ZF":"x","PRIMARY":"a2","GROUP":null})" "\n"
+          R"({"ORDER":"2","/BIC/ZF":"x","PRIMARY":"b","GROUP":null})" "\n"
+          R"({"ORDER":"3","/BIC/ZF":"x","PRIMARY":"c","GROUP":"2024-03-01"})" "\n");
+
+    // The operation column is named like an SQL word too.
+    t.columns = {"ORDER", "/BIC/ZF", "PRIMARY", "GROUP", "CHECK"};
+    t.rows = {{"1", "x", "a3", "2024-04-01", "U"},
+              {"2", "x", "", "0000-00-00", "D"},
+              {"4", "x", "d", "0000-00-00", "I"}};
+    db.IngestBxml("a", sxml::Encode("DATA", t), IngestMode::Merge, kAwkwardKeys, "", "", "",
+                  "CHECK");
+    CHECK(AwkwardDump(db) ==
+          R"({"ORDER":"1","/BIC/ZF":"x","PRIMARY":"a3","GROUP":"2024-04-01"})" "\n"
+          R"({"ORDER":"3","/BIC/ZF":"x","PRIMARY":"c","GROUP":"2024-03-01"})" "\n"
+          R"({"ORDER":"4","/BIC/ZF":"x","PRIMARY":"d","GROUP":null})" "\n");
+
+    // Merge with an operation column and no keys appends the rows that are not deletes.
+    db.Execute("CREATE TABLE n(\"order\" VARCHAR)");
+    sxml::Table u;
+    u.columns = {"ORDER", "CHECK"};
+    u.rows = {{"1", "I"}, {"2", "D"}};
+    db.IngestBxml("n", sxml::Encode("DATA", u), IngestMode::Merge, {}, "", "", "", "CHECK");
+    CHECK(db.Query("SELECT count(*) AS c FROM n").rows[0] == R"({"c":1})");
+}
+
+TEST_CASE("IngestBxml: the kernel's spelling of a slash name reaches its column",
+          "[bridge][ingest][bxml][quoted]") {
+    DuckDbBridge db;
+    sxml::Table t;
+    t.columns = {"_-BIC_-ZF"};
+    t.rows = {{"x"}};
+    db.IngestBxml("k", sxml::Encode("DATA", t), IngestMode::Insert, {}, "", "",
+                  "CREATE TABLE k(\"/BIC/ZF\" VARCHAR)");
+    CHECK(db.Query("SELECT \"/bic/zf\" AS v FROM k").rows[0] == R"({"v":"x"})");
+}
+
+TEST_CASE("SnapshotMerge: columns named like SQL words, with the change log",
+          "[bridge][snapshot][quoted]") {
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE a" + kAwkwardCols);
+    db.Execute("INSERT INTO a VALUES ('1','x','a',NULL),('2','x','b',NULL)");
+    db.Execute("INSERT INTO _erpl_rev_delta_state (target, method, source_from, keys, "
+               "log_enabled) VALUES ('a','SNAPSHOT','SRC','ORDER,/BIC/ZF',true)");
+    db.Execute("CREATE TABLE a__snap(\"order\" VARCHAR, \"/bic/zf\" VARCHAR, "
+               "\"primary\" VARCHAR, \"group\" DATE, \"limit\" INTEGER)");
+    db.Execute("INSERT INTO a__snap VALUES ('1','x','a2',NULL,7),('3','x','c',NULL,8)");
+
+    const auto res = db.SnapshotMerge("a", "a__snap", kAwkwardKeys);
+
+    CHECK(res.ins == 1);
+    CHECK(res.upd == 1);
+    CHECK(res.del == 1);
+    CHECK(AwkwardDump(db) ==
+          R"({"order":"1","/bic/zf":"x","primary":"a2","group":null,"limit":7})" "\n"
+          R"({"order":"3","/bic/zf":"x","primary":"c","group":null,"limit":8})" "\n");
+    const auto log = db.Query("SELECT _op, \"order\", \"primary\", \"limit\" FROM " +
+                              cycle::ChangeLogName("a") + " ORDER BY \"order\"");
+    REQUIRE(log.rows.size() == 3);
+    CHECK(log.rows[0] == R"({"_op":"U","order":"1","primary":"a2","limit":7})");
+    CHECK(log.rows[1] == R"({"_op":"D","order":"2","primary":"b","limit":null})");
+    CHECK(log.rows[2] == R"({"_op":"I","order":"3","primary":"c","limit":8})");
+}
+
+TEST_CASE("Quoted names leave a target made with unquoted names as it was",
+          "[bridge][quoted]") {
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE old(MANDT VARCHAR, V VARCHAR, PRIMARY KEY (MANDT))");
+    db.Execute("INSERT INTO old VALUES ('100','a')");
+    db.Execute("CREATE VIEW old_v AS SELECT MANDT, V FROM old");
+
+    sxml::Table t;
+    t.columns = {"MANDT", "V"};
+    t.rows = {{"100", "b"}, {"200", "c"}};
+    db.IngestBxml("old", sxml::Encode("DATA", t), IngestMode::Upsert, {"mandt"}, "", "", "");
+    db.Execute("CREATE TABLE old__snap(mandt VARCHAR, v VARCHAR)");
+    db.Execute("INSERT INTO old__snap VALUES ('100','d'),('300','e')");
+    db.SnapshotMerge("old", "old__snap", {"MANDT"});
+
+    CHECK(db.Query("SELECT string_agg(column_name, ',' ORDER BY column_index) AS c FROM "
+                   "duckdb_columns() WHERE table_name='old'").rows[0] == R"({"c":"MANDT,V"})");
+    CHECK(db.Query("SELECT mandt FROM old ORDER BY MANDT").rows.size() == 2);
+    CHECK(db.Query("SELECT count(*) AS c FROM old_v WHERE v IN ('d','e')").rows[0] ==
+          R"({"c":2})");
 }

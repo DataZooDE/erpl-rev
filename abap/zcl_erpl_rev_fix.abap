@@ -46,5 +46,21 @@ CLASS zcl_erpl_rev_fix IMPLEMENTATION.
     DATA te TYPE STANDARD TABLE OF ty_e WITH EMPTY KEY.
     te = VALUE #( ( p = '12.34' ) ( p = '-5.60' ) ).
     emit( name = 'E_packed2' it = te ).
+    " Case F: a slash name, as BW has them, and a name that begins with XML. The
+    " server has to translate the kernel's element names for them back.
+    DATA(lo_sf) = cl_abap_structdescr=>create(
+      VALUE #( ( name = '/BIC/ZF' type = cl_abap_elemdescr=>get_string( ) )
+               ( name = 'XMLDATA' type = cl_abap_elemdescr=>get_string( ) ) ) ).
+    DATA(lo_tf) = cl_abap_tabledescr=>create( lo_sf ).
+    DATA lr_tf TYPE REF TO data.
+    CREATE DATA lr_tf TYPE HANDLE lo_tf.
+    FIELD-SYMBOLS <tf> TYPE STANDARD TABLE.
+    ASSIGN lr_tf->* TO <tf>.
+    APPEND INITIAL LINE TO <tf> ASSIGNING FIELD-SYMBOL(<rf>).
+    ASSIGN COMPONENT '/BIC/ZF' OF STRUCTURE <rf> TO FIELD-SYMBOL(<vf>).
+    <vf> = 'slash'.
+    ASSIGN COMPONENT 'XMLDATA' OF STRUCTURE <rf> TO <vf>.
+    <vf> = 'xml'.
+    emit( name = 'F_slash' it = <tf> ).
   ENDMETHOD.
 ENDCLASS.

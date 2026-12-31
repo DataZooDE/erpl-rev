@@ -2,6 +2,49 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
   PUBLIC SECTION.
     CONSTANTS c_dest TYPE rfcdest VALUE 'ERPL_REV'.
 
+    "! The destination of the erpl-rev server this session works with. Every call
+    "! goes there. More than one server can work at one SAP system, each with its
+    "! own destination; a job or a submitted report is a new session, so whoever
+    "! starts one passes this on (parameter p_rfcd of the reports).
+    CLASS-DATA gv_dest TYPE rfcdest VALUE 'ERPL_REV' READ-ONLY.
+
+    "! Choose the server. Empty means ERPL_REV. Returns '' or why it cannot be.
+    "! After an error every later call of this session fails.
+    CLASS-METHODS use_destination
+      IMPORTING iv_dest         TYPE csequence
+      RETURNING VALUE(rv_error) TYPE string.
+
+    "! The background job of this server: ERPL_REV_DELTA, ERPL_REV_QA_DAEMON, ...
+    CLASS-METHODS job_name
+      IMPORTING iv_what   TYPE csequence
+      RETURNING VALUE(rv) TYPE btcjob.
+
+    "! What answers under a destination.
+    TYPES: BEGIN OF ty_server,
+             rc   TYPE i,         " 0 = it answers
+             id   TYPE string,    " new with each start of a server
+             says TYPE string,    " the name it was started with; old servers none
+             two  TYPE abap_bool, " two servers under one program ID
+           END OF ty_server.
+
+    "! Who answers at a destination, and is it one server? The gateway goes round
+    "! all registrations of a program ID, so one server answers at most as many
+    "! times in a row as it registered itself. One call more finds a second one.
+    CLASS-METHODS probe_server
+      IMPORTING iv_dest   TYPE rfcdest
+      RETURNING VALUE(rs) TYPE ty_server.
+
+    "! Before anything that loads or changes triggers: is the server behind
+    "! gv_dest the one of that name, and is it alone? Asked once per session.
+    "! Returns '' or why not. A server that does not answer is left to the call
+    "! that needs it.
+    CLASS-METHODS check_server
+      RETURNING VALUE(rv_error) TYPE string.
+
+    "! An erpl-rev destination besides ERPL_REV?
+    CLASS-METHODS has_other_servers
+      RETURNING VALUE(rv) TYPE abap_bool.
+
     "! aRFC end-of-task callback for the ingest pipeline (must be public for
     "! `CALLING me->on_end ON END OF TASK`). Not for external use.
     METHODS on_end IMPORTING p_task TYPE clike.
@@ -104,7 +147,7 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
       IMPORTING iv_tab        TYPE csequence
       RETURNING VALUE(rt)     TYPE tt_field.
 
-    "! True if the name is a CDS entity (DDLS in TADIR), not a DDIC table/view —
+    "! True if the name is an active CDS entity, not a DDIC table/view —
     "! lets the UI reveal CDS-only fields only when the source is actually a CDS.
     CLASS-METHODS is_cds
       IMPORTING iv_name   TYPE csequence
@@ -127,6 +170,27 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
                 iv_target     TYPE csequence
                 iv_columns    TYPE string DEFAULT ''
       RETURNING VALUE(rs)     TYPE ty_desc.
+
+    "! May the user of this session display the source and every other table named
+    "! in the CDS parameters and the condition? Returns '' or which right is missing.
+    "! Open SQL checks no right on tables, so this comes before every read. The
+    "! rights are those of SE16: S_TABU_DIS for the table's group or S_TABU_NAM for
+    "! its name.
+    CLASS-METHODS check_source
+      IMPORTING iv_tab          TYPE csequence
+                iv_params       TYPE csequence DEFAULT ''
+                iv_where        TYPE csequence DEFAULT ''
+      RETURNING VALUE(rv_error) TYPE string.
+
+    "! May the user of this session read with native SQL (S_TABU_SQL for all
+    "! tables)? Such a source is free text, so there is no table to check.
+    CLASS-METHODS check_native
+      RETURNING VALUE(rv_error) TYPE string.
+
+    "! The tables that Open SQL text names after FROM or JOIN, outside literals.
+    CLASS-METHODS tables_in
+      IMPORTING iv_text   TYPE csequence
+      RETURNING VALUE(rt) TYPE string_table.
 
     "! Replicate a SAP table into DuckDB (typed). The source is streamed
     "! PACKAGE-WISE (OPEN CURSOR / FETCH PACKAGE SIZE iv_batch) so memory stays
@@ -183,6 +247,11 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
                 ii_progress TYPE REF TO zif_erpl_rev_progress OPTIONAL
                 iv_record   TYPE abap_bool DEFAULT abap_true
       RETURNING VALUE(rs)   TYPE ty_repl.
+
+    "! Keep the text a CDS view has now, in _erpl_rev_source_def, before it is
+    "! read. Does nothing for a table. Best effort, like record_run.
+    CLASS-METHODS record_source_def
+      IMPORTING iv_source TYPE csequence.
 
     "! Record ONE replication-run statistics row into the DuckDB control table
     "! _erpl_rev_run_stats (created at server boot) — full or incremental. This is
@@ -267,8 +336,11 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
     "! BXML ingest as table/CDS replication. Full-load, keyless (no streaming key /
     "! parallel). This is the BW provider seam; Open SQL sources keep using replicate.
     "! NB: native SQL bypasses the ABAP client filter (sees all clients).
+    "! iv_own_log: the change log of a trigger target, whose source the caller has
+    "! checked; anything else needs the right of check_native.
     CLASS-METHODS replicate_native
       IMPORTING iv_from     TYPE string
+                iv_own_log  TYPE abap_bool DEFAULT abap_false
                 iv_target   TYPE csequence
                 iv_init     TYPE string DEFAULT ''
                 iv_where    TYPE string DEFAULT ''
@@ -394,6 +466,7 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
       RETURNING VALUE(rv)  TYPE string.
 
   PRIVATE SECTION.
+    CLASS-DATA gv_checked   TYPE rfcdest.      " the server check_server accepted
     TYPES: BEGIN OF ty_portion_state,
              portion_no TYPE i,
              predicate  TYPE string,
@@ -403,6 +476,11 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
              done       TYPE abap_bool,
              failed     TYPE abap_bool,
            END OF ty_portion_state.
+
+    "! The DDL source that defines a CDS entity; empty if it is none.
+    CLASS-METHODS ddl_source_of
+      IMPORTING iv_entity TYPE string
+      RETURNING VALUE(rv) TYPE string.
 
     "! Submit one portion as a background job. Bumps the attempt count, so a
     "! portion that keeps aborting eventually stops being retried.
@@ -457,6 +535,12 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
                 iv_value      TYPE string
       RETURNING VALUE(rv)     TYPE string.
 
+    "! Column names for DuckDB SQL text: MANDT,PRIMARY -> "MANDT","PRIMARY".
+    "! Never for Open SQL, IV_KEYS or a control table: those take the plain name.
+    CLASS-METHODS quote_names
+      IMPORTING iv_names  TYPE csequence
+      RETURNING VALUE(rv) TYPE string.
+
     "! Lexicographic ">" keyset predicate so the next page resumes strictly after
     "! the last row's key tuple: (k1>v1) OR (k1=v1 AND k2>v2) OR …  Empty if no
     "! pagination keys. Used to page huge reads WITHOUT holding a DB cursor across
@@ -506,10 +590,120 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     ENDLOOP.
   ENDMETHOD.
 
+  METHOD use_destination.
+    DATA(lv_d) = to_upper( condense( CONV string( iv_dest ) ) ).
+    IF lv_d IS INITIAL.
+      lv_d = c_dest.
+    ENDIF.
+    " A name that can never exist. A caller who does not look at the error must
+    " not go on at the server that was chosen before.
+    gv_dest = 'ERPL_REV_?'.
+    IF lv_d <> c_dest.
+      IF lv_d NP 'ERPL_REV_*' OR strlen( lv_d ) > 25 OR lv_d CS '__' OR lv_d CP '*_'
+          OR lv_d CN 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_'.
+        rv_error = |{ lv_d } is not an erpl-rev destination: ERPL_REV, | &&
+                   |or a name that starts with ERPL_REV_ (at most 25 of A-Z, 0-9 and _, | &&
+                   |without __ and not ending in _)|.
+        RETURN.
+      ENDIF.
+      DATA lv_dest TYPE rfcdes-rfcdest.
+      lv_dest = lv_d.
+      SELECT SINGLE rfcdest FROM rfcdes
+        WHERE rfcdest = @lv_dest AND rfctype = 'T' INTO @lv_dest.
+      IF sy-subrc <> 0.
+        rv_error = |there is no destination { lv_d } of type T (erpl-rev setup --destination { lv_d })|.
+        RETURN.
+      ENDIF.
+    ENDIF.
+    gv_dest = lv_d.
+  ENDMETHOD.
+
+  METHOD job_name.
+    rv = |{ gv_dest }_{ iv_what }|.
+  ENDMETHOD.
+
+  METHOD has_other_servers.
+    DATA lv_n TYPE i.
+    SELECT COUNT(*) FROM rfcdes
+      WHERE rfcdest LIKE 'ERPL/_REV/_%' ESCAPE '/' AND rfctype = 'T' INTO @lv_n.
+    rv = xsdbool( lv_n > 0 ).
+  ENDMETHOD.
+
+  METHOD probe_server.
+    DATA: lv_req   TYPE c LENGTH 255 VALUE 'hi',
+          lv_resp  TYPE c LENGTH 255,
+          lv_msg   TYPE c LENGTH 255,
+          lv_first TYPE string,
+          lv_regs  TYPE string,
+          lv_ask   TYPE i,
+          lv_n     TYPE i.
+
+    " Twice when the answers differ: a server restarting in between is not two.
+    DO 2 TIMES.
+      rs-two = abap_false.
+      lv_n   = 0.
+      lv_ask = 17.   " an older server does not say how often it registered
+      WHILE lv_n < lv_ask.
+        lv_n = lv_n + 1.
+        CALL FUNCTION 'STFC_CONNECTION' DESTINATION iv_dest
+          EXPORTING requtext = lv_req
+          IMPORTING resptext = lv_resp
+          EXCEPTIONS system_failure = 1 MESSAGE lv_msg
+                     communication_failure = 2 MESSAGE lv_msg
+                     OTHERS = 3.
+        rs-rc = sy-subrc.
+        IF rs-rc <> 0.
+          rs-two = abap_false.
+          RETURN.
+        ENDIF.
+        DATA(lv_answer) = CONV string( lv_resp ).
+        rs-id   = substring_before( val = substring_after( val = lv_answer sub = `[id=` ) sub = ` ` ).
+        rs-says = substring_before( val = substring_after( val = lv_answer sub = `destination=` ) sub = `]` ).
+        IF lv_n = 1.
+          lv_first = rs-id.
+          lv_regs = substring_before( val = substring_after( val = lv_answer sub = `regs=` ) sub = ` ` ).
+          IF lv_regs IS NOT INITIAL AND strlen( lv_regs ) <= 3 AND lv_regs CO '0123456789'.
+            lv_ask = lv_regs + 1.
+          ENDIF.
+        ELSEIF rs-id <> lv_first.
+          rs-two = abap_true.
+          EXIT.
+        ENDIF.
+      ENDWHILE.
+      IF rs-two = abap_false.
+        EXIT.
+      ENDIF.
+    ENDDO.
+  ENDMETHOD.
+
+  METHOD check_server.
+    IF gv_checked = gv_dest.
+      RETURN.
+    ENDIF.
+    DATA(ls) = probe_server( gv_dest ).
+    IF ls-rc <> 0.
+      RETURN.
+    ENDIF.
+    IF ls-two = abap_true.
+      rv_error = |Two erpl-rev servers answer under the destination { gv_dest }. | &&
+                 |Calls go to both, and loads fail or land in the wrong database. | &&
+                 |Stop one, or give it its own name: erpl-rev setup --destination | &&
+                 |ERPL_REV_QA, then start it with erpl-rev --destination ERPL_REV_QA.|.
+      RETURN.
+    ENDIF.
+    DATA(lv_says) = COND string( WHEN ls-says IS INITIAL THEN `ERPL_REV` ELSE ls-says ).
+    IF lv_says <> gv_dest.
+      rv_error = |The server behind destination { gv_dest } is { lv_says }. If it is | &&
+                 |older than this ABAP, upgrade it. Start it with --destination { gv_dest }.|.
+      RETURN.
+    ENDIF.
+    gv_checked = gv_dest.
+  ENDMETHOD.
+
   METHOD query.
     DATA: lv_cnt TYPE string,
           lv_msg TYPE c LENGTH 255.
-    CALL FUNCTION 'Z_DUCKDB_QUERY' DESTINATION c_dest
+    CALL FUNCTION 'Z_DUCKDB_QUERY' DESTINATION gv_dest
       EXPORTING  iv_sql       = iv_sql
       IMPORTING  ev_columns   = rs-columns
                  ev_rows      = rs-rows
@@ -576,8 +770,15 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
   METHOD is_cds.
     DATA(lv_name) = to_upper( condense( CONV string( iv_name ) ) ).
     IF lv_name IS INITIAL. RETURN. ENDIF.
-    SELECT SINGLE @abap_true FROM tadir INTO @rv
-      WHERE pgmid = 'R3TR' AND object = 'DDLS' AND obj_name = @lv_name.
+    rv = xsdbool( ddl_source_of( lv_name ) IS NOT INITIAL ).
+  ENDMETHOD.
+
+  METHOD ddl_source_of.
+    " For a view entity both names are the same; a view of the older kind can
+    " come from a DDL source with another name.
+    SELECT SINGLE ddlname FROM ddldependency
+      WHERE objectname = @iv_entity AND objecttype = 'STOB' AND state = 'A'
+      INTO @rv.
   ENDMETHOD.
 
   METHOD format_fields.
@@ -648,7 +849,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
                         iv_length   = CONV i( ls_f-leng )
                         iv_decimals = CONV i( ls_f-decimals ) ) ).
       APPEND ls_field TO rs-fields.
-      APPEND |{ ls_field-name } { ls_field-duckdb_type }| TO lt_cols.
+      APPEND |{ quote_names( ls_field-name ) } { ls_field-duckdb_type }| TO lt_cols.
       IF ls_field-is_key = abap_true.
         APPEND CONV string( ls_field-name ) TO lt_keys.
       ENDIF.
@@ -669,9 +870,25 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
                       FOR f IN rs-fields ( f-name ) ) sep = `, ` ).
     DATA(lv_collist) = concat_lines_of( table = lt_cols sep = `, ` ).
     DATA(lv_pk) = COND string( WHEN rs-keys IS NOT INITIAL
-                               THEN |, PRIMARY KEY ({ rs-keys })| ELSE `` ).
+                               THEN |, PRIMARY KEY ({ quote_names( rs-keys ) })| ELSE `` ).
     rs-ddl      = |CREATE TABLE IF NOT EXISTS { iv_target } ({ lv_collist }{ lv_pk });|.
     rs-ddl_nopk = |CREATE TABLE IF NOT EXISTS { iv_target } ({ lv_collist });|.
+  ENDMETHOD.
+
+  METHOD quote_names.
+    " With any of these the caller wrote DuckDB syntax: leave it as it is.
+    IF iv_names CA `"'(*.`.
+      rv = iv_names.
+      RETURN.
+    ENDIF.
+    DATA lt_names TYPE string_table.
+    SPLIT iv_names AT `,` INTO TABLE lt_names.
+    LOOP AT lt_names INTO DATA(lv_name).
+      lv_name = condense( lv_name ).
+      CHECK lv_name IS NOT INITIAL.
+      lv_name = |"{ lv_name }"|.
+      rv = COND #( WHEN rv IS INITIAL THEN lv_name ELSE |{ rv },{ lv_name }| ).
+    ENDLOOP.
   ENDMETHOD.
 
   METHOD key_in_predicate.
@@ -800,7 +1017,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     DATA lv_msg TYPE c LENGTH 255.
     CALL FUNCTION 'Z_DUCKDB_INGEST'
       STARTING NEW TASK lv_task
-      DESTINATION c_dest
+      DESTINATION gv_dest
       CALLING me->on_end ON END OF TASK
       EXPORTING iv_target   = CONV string( iv_target )
                 iv_mode     = iv_mode
@@ -848,6 +1065,27 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     ENDIF.
   ENDMETHOD.
 
+  METHOD record_source_def.
+    DATA(lv_name) = to_upper( condense( CONV string( iv_source ) ) ).
+    DATA(lv_ddl) = ddl_source_of( lv_name ).
+    IF lv_ddl IS INITIAL. RETURN. ENDIF.
+    SELECT SINGLE source FROM ddddlsrc
+      WHERE ddlname = @lv_ddl AND as4local = 'A'
+      INTO @DATA(lv_text).
+    IF sy-subrc <> 0. RETURN. ENDIF.
+    REPLACE ALL OCCURRENCES OF `'` IN lv_text WITH `''`.
+    " The newest row is extended while the text stays the same; a changed text,
+    " also a changed-back one, starts a row. One statement, so the server can
+    " repeat it when two runs write at once.
+    query(
+      |INSERT INTO _erpl_rev_source_def (source, definition, fingerprint, first_used_ts, last_used_ts) | &&
+      |SELECT s.source, s.definition, md5(s.definition), coalesce((SELECT d.first_used_ts | &&
+      |FROM _erpl_rev_source_def d WHERE d.source = s.source AND d.fingerprint = md5(s.definition) | &&
+      |AND d.first_used_ts = (SELECT max(first_used_ts) FROM _erpl_rev_source_def WHERE source = s.source)), | &&
+      |now()), now() FROM (SELECT '{ lv_name }' AS source, '{ lv_text }' AS definition) s | &&
+      |ON CONFLICT (source, first_used_ts) DO UPDATE SET last_used_ts = excluded.last_used_ts| ).
+  ENDMETHOD.
+
   METHOD record_run.
     " Compose one INSERT into the server-owned stats table (run_id + ts default in
     " the server). Controlled enums (run_type/method/status) are not escaped; the
@@ -867,7 +1105,60 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
       |'{ lv_wf }','{ lv_wt }',{ iv_jobs },{ lv_err })| ).
   ENDMETHOD.
 
+  METHOD tables_in.
+    DATA(lv_text) = replace( val = CONV string( iv_text ) pcre = `'(?:[^']|'')*'` with = `''` occ = 0 ).
+    lv_text = replace( val = lv_text pcre = '`(?:[^`]|``)*`' with = `''` occ = 0 ).
+    FIND ALL OCCURRENCES OF PCRE `(?i)\b(?:FROM|JOIN)[\s(]+([\w/$]+)` IN lv_text RESULTS DATA(lt_hit).
+    LOOP AT lt_hit INTO DATA(ls_hit).
+      READ TABLE ls_hit-submatches INTO DATA(ls_sub) INDEX 1.
+      APPEND to_upper( substring( val = lv_text off = ls_sub-offset len = ls_sub-length ) ) TO rt.
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD check_source.
+    DATA(lv_tab) = to_upper( condense( CONV string( iv_tab ) ) ).
+    " A FROM clause could name more tables than the one that is checked.
+    FIND PCRE `^[\w/$]{1,30}$` IN lv_tab.
+    IF sy-subrc <> 0.
+      rv_error = |not the name of a table or view: { lv_tab }|.
+      RETURN.
+    ENDIF.
+    DATA(lt_tab) = VALUE string_table( ( lv_tab ) ).
+    APPEND LINES OF tables_in( iv_params ) TO lt_tab.
+    APPEND LINES OF tables_in( iv_where ) TO lt_tab.
+    LOOP AT lt_tab INTO lv_tab.
+      DATA lv_name TYPE tddat-tabname.
+      DATA lv_group TYPE tddat-cclass.
+      CLEAR lv_group.
+      lv_name = lv_tab.
+      SELECT SINGLE cclass FROM tddat WHERE tabname = @lv_name INTO @lv_group.
+      IF lv_group IS INITIAL. lv_group = '&NC&'. ENDIF.
+      AUTHORITY-CHECK OBJECT 'S_TABU_DIS' ID 'ACTVT' FIELD '03' ID 'DICBERCLS' FIELD lv_group.
+      IF sy-subrc = 0. CONTINUE. ENDIF.
+      AUTHORITY-CHECK OBJECT 'S_TABU_NAM' ID 'ACTVT' FIELD '03' ID 'TABLE' FIELD lv_name.
+      IF sy-subrc = 0. CONTINUE. ENDIF.
+      rv_error = |{ sy-uname } may not display { lv_tab }: neither S_TABU_NAM (ACTVT 03, | &&
+                 |TABLE { lv_tab }) nor S_TABU_DIS (ACTVT 03, DICBERCLS { lv_group })|.
+      RETURN.
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD check_native.
+    AUTHORITY-CHECK OBJECT 'S_TABU_SQL' ID 'ACTVT' FIELD '33' ID 'DBSID' DUMMY
+      ID 'TABLE' FIELD '*' ID 'TABOWNER' FIELD '*'.
+    IF sy-subrc <> 0.
+      rv_error = |{ sy-uname } may not read with native SQL: S_TABU_SQL (ACTVT 33, | &&
+                 |TABLE *, TABOWNER *) is missing|.
+    ENDIF.
+  ENDMETHOD.
+
   METHOD replicate.
+    " Also in a parallel worker: it may start late or by hand. Before any cursor,
+    " because check_server waits and that commits.
+    rs-error = check_server( ).
+    IF rs-error IS NOT INITIAL. RETURN. ENDIF.
+    rs-error = check_source( iv_tab = iv_tab iv_params = iv_params iv_where = iv_where ).
+    IF rs-error IS NOT INITIAL. RETURN. ENDIF.
     DATA(ls_desc) = describe_table( iv_tab = iv_tab iv_target = iv_target
                                     iv_columns = iv_columns ).
     IF ls_desc-error IS NOT INITIAL.
@@ -877,6 +1168,12 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     IF ls_desc-fields IS INITIAL.
       rs-error = |table { iv_tab } not found or has no fields|.
       RETURN.
+    ENDIF.
+
+    " A full load on its own; the reloads inside a delta cycle and the parallel
+    " workers pass iv_record = abap_false, their owner has recorded it.
+    IF iv_record = abap_true.
+      record_source_def( iv_tab ).
     ENDIF.
 
     " Structure watchdog. describe_table has just computed the DDIC field list --
@@ -891,7 +1188,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     " would otherwise have worked.
     TRY.
         DATA lv_drift TYPE string.
-        CALL FUNCTION 'Z_DUCKDB_PLAN' DESTINATION c_dest
+        CALL FUNCTION 'Z_DUCKDB_PLAN' DESTINATION gv_dest
           EXPORTING iv_action = 'DRIFT'
                     " The REAL target, not whatever this call happens to be writing into.
           " A delta cycle stages into <target>__stg_<run>, so asking DRIFT about
@@ -1182,7 +1479,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     " faster in one pass than incrementally). Skip for keyless tables or on error.
     IF iv_truncate = abap_true AND iv_build_pk = abap_true
        AND ls_desc-keys IS NOT INITIAL AND rs-error IS INITIAL.
-      DATA(ls_pk) = query( |ALTER TABLE { iv_target } ADD PRIMARY KEY ({ ls_desc-keys });| ).
+      DATA(ls_pk) = query( |ALTER TABLE { iv_target } ADD PRIMARY KEY ({ quote_names( ls_desc-keys ) });| ).
       IF ls_pk-error IS NOT INITIAL. rs-error = |add primary key: { ls_pk-error }|. ENDIF.
     ENDIF.
 
@@ -1218,6 +1515,10 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     " a portion list and hands it to replicate_portions, so the daemon and mass
     " execution go through the same dispatcher and there is only one keep-alive
     " implementation to get right.
+    rs-error = check_server( ).
+    IF rs-error IS NOT INITIAL. RETURN. ENDIF.
+    rs-error = check_source( iv_tab = iv_tab iv_params = iv_params iv_where = iv_where ).
+    IF rs-error IS NOT INITIAL. RETURN. ENDIF.
     DATA(ld) = describe_table( iv_tab = iv_tab iv_target = iv_target iv_columns = iv_columns ).
     IF ld-error IS NOT INITIAL.  rs-error = ld-error. RETURN. ENDIF.
     IF ld-keys IS INITIAL.       rs-error = 'parallel load needs a keyed table'. RETURN. ENDIF.
@@ -1354,7 +1655,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
         " single file (default) or a Hive-partitioned dataset directory.
         DATA(lv_opt) = `FORMAT parquet`.
         IF iv_partition_by IS NOT INITIAL.
-          lv_opt = |{ lv_opt }, PARTITION_BY ({ iv_partition_by }), OVERWRITE_OR_IGNORE 1|.
+          lv_opt = |{ lv_opt }, PARTITION_BY ({ quote_names( iv_partition_by ) }), OVERWRITE_OR_IGNORE 1|.
         ENDIF.
         lv_sql = |COPY (SELECT * FROM { iv_source }) TO '{ iv_dest }' ({ lv_opt });|.
       WHEN 'TABLE'.
@@ -1378,6 +1679,12 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD replicate_native.
+    rs-error = check_server( ).
+    IF rs-error IS NOT INITIAL. RETURN. ENDIF.
+    IF iv_own_log = abap_false.
+      rs-error = check_native( ).
+      IF rs-error IS NOT INITIAL. RETURN. ENDIF.
+    ENDIF.
     DATA(lv_sql) = |SELECT * FROM { iv_from }|.
     IF iv_where IS NOT INITIAL. lv_sql = |{ lv_sql } WHERE { iv_where }|. ENDIF.
     GET TIME STAMP FIELD DATA(lv_t0).
@@ -1420,7 +1727,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
         WHEN OTHERS.            lo_el = cl_abap_elemdescr=>get_string( ). lv_duck = 'VARCHAR'.   " C/N/8/string
       ENDCASE.
       APPEND VALUE #( name = lv_cn type = lo_el ) TO lt_comp.
-      APPEND |{ lv_cn } { lv_duck }| TO lt_cols.
+      APPEND |{ quote_names( lv_cn ) } { lv_duck }| TO lt_cols.
     ENDLOOP.
     IF lt_comp IS INITIAL. rs-error = 'native source has no columns'. RETURN. ENDIF.
 
@@ -1518,7 +1825,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     DATA lv_msg TYPE c LENGTH 255.
     DATA(lv_sent) = compress_payload( iv_xdata ).
     DATA(lv_was_compressed) = xsdbool( xstrlen( lv_sent ) <> xstrlen( iv_xdata ) ).
-    CALL FUNCTION 'Z_DUCKDB_INGEST' DESTINATION c_dest
+    CALL FUNCTION 'Z_DUCKDB_INGEST' DESTINATION gv_dest
       EXPORTING  iv_target   = CONV string( iv_target )
                  iv_mode     = iv_mode
                  iv_keys     = iv_keys
@@ -1609,7 +1916,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     DATA: lv_handle TYPE string, lv_cols TYPE string,
           lv_err TYPE string, lv_msg TYPE c LENGTH 255.
 
-    CALL FUNCTION 'Z_DUCKDB_OPEN' DESTINATION c_dest
+    CALL FUNCTION 'Z_DUCKDB_OPEN' DESTINATION gv_dest
       EXPORTING iv_sql = iv_sql
       IMPORTING ev_handle = lv_handle ev_columns = lv_cols ev_error = lv_err
       EXCEPTIONS system_failure = 1 MESSAGE lv_msg
@@ -1632,7 +1939,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
           lv_capped TYPE abap_bool.
     DO.
       CLEAR: lv_xdata, lv_done, lv_fetched, lv_err.
-      CALL FUNCTION 'Z_DUCKDB_FETCH' DESTINATION c_dest
+      CALL FUNCTION 'Z_DUCKDB_FETCH' DESTINATION gv_dest
         EXPORTING iv_handle = lv_handle iv_page_rows = CONV string( iv_page )
         IMPORTING ev_xdata = lv_xdata ev_fetched = lv_fetched
                   ev_done = lv_done ev_error = lv_err
@@ -1668,13 +1975,17 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     rs-truncated = lv_capped.
 
     " Always CLOSE (frees the server-side cursor + its connection).
-    CALL FUNCTION 'Z_DUCKDB_CLOSE' DESTINATION c_dest
+    CALL FUNCTION 'Z_DUCKDB_CLOSE' DESTINATION gv_dest
       EXPORTING iv_handle = lv_handle IMPORTING ev_error = lv_err
       EXCEPTIONS OTHERS = 0.
   ENDMETHOD.
 
 
   METHOD replicate_portions.
+    rs-error = check_server( ).
+    IF rs-error IS NOT INITIAL. RETURN. ENDIF.
+    rs-error = check_source( iv_tab = iv_tab iv_params = iv_params ).
+    IF rs-error IS NOT INITIAL. RETURN. ENDIF.
     IF it_portions IS INITIAL.
       rs-error = 'no portions to run'.
       RETURN.
@@ -1682,6 +1993,8 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
 
     DATA(ld) = describe_table( iv_tab = iv_tab iv_target = iv_target iv_columns = iv_columns ).
     IF ld-error IS NOT INITIAL. rs-error = ld-error. RETURN. ENDIF.
+
+    record_source_def( iv_tab ).
 
     " Create the heap target WITHOUT a primary key: the workers append disjoint
     " ranges concurrently, and the PK is built once at the end. iv_recreate is
@@ -1798,7 +2111,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
 
     " --- build the key once --------------------------------------------------
     IF ld-keys IS NOT INITIAL.
-      DATA(lp) = query( |ALTER TABLE { iv_target } ADD PRIMARY KEY ({ ld-keys })| ).
+      DATA(lp) = query( |ALTER TABLE { iv_target } ADD PRIMARY KEY ({ quote_names( ld-keys ) })| ).
       IF lp-error IS NOT INITIAL. rs-error = lp-error. RETURN. ENDIF.
     ENDIF.
 
@@ -1819,6 +2132,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
       WITH p_tab = iv_tab WITH p_tgt = iv_target WITH p_where = cs_state-predicate
       WITH p_cols = iv_columns WITH p_init = iv_init WITH p_batch = iv_batch
       WITH p_parm = iv_params
+      WITH p_rfcd = gv_dest
       VIA JOB lv_jn NUMBER lv_jc AND RETURN.
 
     CALL FUNCTION 'JOB_CLOSE' EXPORTING jobcount = lv_jc jobname = lv_jn strtimmed = abap_true

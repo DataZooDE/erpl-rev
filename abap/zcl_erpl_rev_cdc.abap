@@ -29,6 +29,44 @@ CLASS zcl_erpl_rev_cdc DEFINITION PUBLIC FINAL CREATE PUBLIC.
     " The triggers + log table are customer-owned, in-namespace objects created with
     " the customer's own DDL on the customer's own table (no SAP-proprietary CDC).
 
+    " The statements this class runs on the SAP database, complete: anything else is
+    " refused. %N% stands for the names of this server's own objects. The server
+    " writes them (src/cdc_dialect.cpp); a test there holds both sides together.
+    CONSTANTS c_sql_sequence TYPE string VALUE
+      `^CREATE SEQUENCE "%N%_SEQ" START WITH 1 INCREMENT BY 1$`.
+    CONSTANTS c_sql_log TYPE string VALUE
+      `^CREATE COLUMN TABLE "%N%_LOG" \((?:"[^"]+" ` &
+      `(?:NVARCHAR\([0-9]+\)|VARBINARY\(5000\)|BIGINT|TIMESTAMP),?)++\)$`.
+    CONSTANTS c_sql_trigger TYPE string VALUE
+      `^CREATE TRIGGER "%N%_[IUD]" AFTER (?:INSERT|UPDATE|DELETE) ON "([^"]+)" ` &
+      `REFERENCING (?:OLD ROW AS oldr|NEW ROW AS newr) FOR EACH ROW BEGIN `.
+    " Its body; one literal holds 255 characters at most.
+    CONSTANTS c_sql_body TYPE string VALUE
+      `INSERT INTO "%N%_LOG" \((?:"[^"]+",?)++\) VALUES \((?::(?:oldr|newr)\."[^"]+",)++` &
+      `'[IUD]',"%N%_SEQ"\.NEXTVAL,CURRENT_TIMESTAMP\); END$`.
+    CONSTANTS c_sql_drop TYPE string VALUE
+      `^DROP (?:TRIGGER "%N%_[IUD]"|TABLE "%N%_LOG"|SEQUENCE "%N%_SEQ")$`.
+    CONSTANTS c_sql_prune TYPE string VALUE
+      `^DELETE FROM "%N%_LOG" WHERE "[^"]+" <= [0-9]+$`.
+    CONSTANTS c_sql_read TYPE string VALUE
+      `^\(SELECT (?:(?:"[^"]+"|BINTOHEX\("[^"]+"\) AS "[^"]+"|` &
+      `CAST\("[^"]+" AS INTEGER\) AS "[^"]+"|` &
+      `TO_VARCHAR\("_TS", 'YYYYMMDDHH24MISS'\) AS "_TS"),?)++ ` &
+      `FROM "(%N%_LOG)"\) AS LOGREAD$`.
+    CONSTANTS c_sql_probe TYPE string VALUE
+      `^SELECT (?:TABLE_NAME FROM SYS\.TABLES|SEQUENCE_NAME FROM SYS\.SEQUENCES|` &
+      `TRIGGER_NAME, IS_VALID FROM SYS\.TRIGGERS) WHERE SCHEMA_NAME = CURRENT_SCHEMA ` &
+      `AND (?:TABLE|SEQUENCE|TRIGGER)_NAME LIKE '[^']+' ESCAPE '/'$`.
+
+    "! Is iv_sql exactly a statement of the shape iv_shape (one of C_SQL_*), about
+    "! objects of the server gv_dest? ev_name is the table a trigger is for, or the
+    "! log a read is from.
+    CLASS-METHODS fits
+      IMPORTING iv_sql    TYPE string
+                iv_shape  TYPE string
+      EXPORTING ev_name   TYPE string
+      RETURNING VALUE(rv) TYPE abap_bool.
+
     TYPES: BEGIN OF ty_result,
              ins     TYPE i,
              upd     TYPE i,
@@ -86,7 +124,6 @@ CLASS zcl_erpl_rev_cdc DEFINITION PUBLIC FINAL CREATE PUBLIC.
                 it_key_cols TYPE string_table
       EXPORTING et_types    TYPE string_table.
 
-    CONSTANTS c_dest TYPE rfcdest VALUE 'ERPL_REV'.
 
     TYPES: BEGIN OF ty_plan,
              log_table     TYPE string,
@@ -135,6 +172,10 @@ CLASS zcl_erpl_rev_cdc DEFINITION PUBLIC FINAL CREATE PUBLIC.
                 iv_ddl   TYPE abap_bool DEFAULT abap_true
       RETURNING VALUE(rv_error) TYPE string.
 
+    "! What the names of the server's objects start with, as CdcStem in
+    "! src/cdc_dialect.cpp.
+    CLASS-METHODS stem RETURNING VALUE(rv) TYPE string.
+
     CLASS-METHODS to_int IMPORTING iv TYPE string RETURNING VALUE(rv) TYPE i.
 ENDCLASS.
 
@@ -145,7 +186,7 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
     DATA lv_plan TYPE string.
     DATA lv_err  TYPE string.
     DATA lv_msg  TYPE c LENGTH 255.
-    CALL FUNCTION 'Z_DUCKDB_CDC_PLAN' DESTINATION c_dest
+    CALL FUNCTION 'Z_DUCKDB_CDC_PLAN' DESTINATION zcl_erpl_rev_util=>gv_dest
       EXPORTING iv_target   = iv_target
                 iv_source   = iv_source
                 iv_keys     = iv_keys
@@ -179,7 +220,7 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
       DATA lv_plan TYPE string.
       DATA lv_perr TYPE string.
       DATA lv_msg2 TYPE c LENGTH 255.
-      CALL FUNCTION 'Z_DUCKDB_PLAN' DESTINATION c_dest
+      CALL FUNCTION 'Z_DUCKDB_PLAN' DESTINATION zcl_erpl_rev_util=>gv_dest
         EXPORTING iv_action = 'CDC_APPLY'
                   iv_target = iv_target
                   iv_params = |\{"staging":"{ iv_staging }","keys":"{ iv_keys }",| &&
@@ -206,7 +247,7 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
     ENDIF.
 
     DATA lv_msg TYPE c LENGTH 255.
-    CALL FUNCTION 'Z_DUCKDB_CDC_APPLY' DESTINATION c_dest
+    CALL FUNCTION 'Z_DUCKDB_CDC_APPLY' DESTINATION zcl_erpl_rev_util=>gv_dest
       EXPORTING iv_target  = iv_target
                 iv_staging = iv_staging
                 iv_keys    = iv_keys
@@ -241,6 +282,10 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
            END OF ty_row.
     DATA lt TYPE STANDARD TABLE OF ty_row WITH EMPTY KEY.
     DATA lo_res TYPE REF TO cl_sql_result_set.
+
+    IF fits( iv_sql = iv_sql iv_shape = c_sql_probe ) = abap_false.
+      RETURN.                  " as a probe that cannot run, see below
+    ENDIF.
 
     rv_json = `[]`.
     TRY.
@@ -280,10 +325,47 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD repair_exec.
+    rv_error = zcl_erpl_rev_util=>check_server( ).
+    IF rv_error IS NOT INITIAL. RETURN. ENDIF.
     rv_error = exec_native( iv_sql = iv_sql iv_ddl = abap_true ).
   ENDMETHOD.
 
+  METHOD stem.
+    rv = COND string( WHEN zcl_erpl_rev_util=>gv_dest = zcl_erpl_rev_util=>c_dest THEN `ZCDC_`
+                      ELSE |ZCD_{ zcl_erpl_rev_util=>gv_dest }__| ).
+  ENDMETHOD.
+
+  METHOD fits.
+    CLEAR ev_name.
+    " \Q..\E: a destination may hold characters that mean something in a pattern.
+    " (?-x): without it ABAP skips the blanks of a pattern.
+    DATA(lv_pat) = `(?-x)` && replace( val = iv_shape sub = `%N%` occ = 0
+                            with = `\Q` && stem( ) && `\E[A-Z0-9_]+` ).
+    FIND PCRE lv_pat IN iv_sql SUBMATCHES ev_name.
+    rv = xsdbool( sy-subrc = 0 ).
+  ENDMETHOD.
+
   METHOD exec_native.
+    " The text comes from outside SAP and runs as the database user, for whom no
+    " right of the SAP user counts. So only the statements of this tier run.
+    DATA lv_source TYPE string.
+    DATA(lv_ok) = abap_false.
+    IF iv_ddl = abap_false.
+      lv_ok = fits( iv_sql = iv_sql iv_shape = c_sql_prune ).
+    ELSEIF fits( EXPORTING iv_sql = iv_sql iv_shape = c_sql_trigger && c_sql_body
+                 IMPORTING ev_name = lv_source ) = abap_true.
+      rv_error = zcl_erpl_rev_util=>check_source( lv_source ).
+      IF rv_error IS NOT INITIAL. RETURN. ENDIF.
+      lv_ok = abap_true.
+    ELSE.
+      lv_ok = xsdbool( fits( iv_sql = iv_sql iv_shape = c_sql_sequence ) = abap_true
+                    OR fits( iv_sql = iv_sql iv_shape = c_sql_log ) = abap_true
+                    OR fits( iv_sql = iv_sql iv_shape = c_sql_drop ) = abap_true ).
+    ENDIF.
+    IF lv_ok = abap_false.
+      rv_error = |not a statement of the trigger tier, so it was not run: { iv_sql }|.
+      RETURN.
+    ENDIF.
     TRY.
         IF iv_ddl = abap_true.
           NEW cl_sql_statement( )->execute_ddl( iv_sql ).
@@ -296,13 +378,23 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD provision.
+    rv_error = zcl_erpl_rev_util=>check_server( ).
+    IF rv_error IS NOT INITIAL. RETURN. ENDIF.
     " Safety gate (ADR-0004): triggers can only go on a TRANSPARENT table. Pool/cluster
     " tables, views and activation-request (ADSO) objects are not trigger-trackable —
     " refuse with guidance to use SNAPSHOT instead, rather than failing obscurely.
     DATA lv_src TYPE tabname.
     lv_src = to_upper( iv_source ).
+    rv_error = zcl_erpl_rev_util=>check_source( iv_source ).
+    IF rv_error IS NOT INITIAL. RETURN. ENDIF.
     SELECT SINGLE tabclass FROM dd02l INTO @DATA(lv_class) WHERE tabname = @lv_src.
-    IF sy-subrc = 0 AND lv_class <> 'TRANSP'.
+    " A CDS view has no entry in DD02L, so the check below never sees one.
+    IF lv_class <> 'TRANSP' AND zcl_erpl_rev_util=>is_cds( lv_src ) = abap_true.
+      rv_error = |{ lv_src } is a CDS view; triggers need a table and would log every | &&
+                 |row of it. Use SNAPSHOT or WATERMARK.|.
+      RETURN.
+    ENDIF.
+    IF lv_class IS NOT INITIAL AND lv_class <> 'TRANSP'.
       rv_error = |CDC: source { iv_source } is { lv_class }; trigger-CDC needs a | &&
                  |transparent table (pool/cluster/view/ADSO are not trigger-trackable — | &&
                  |use the SNAPSHOT delta method instead)|.
@@ -329,10 +421,26 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD run.
+    rs-error = zcl_erpl_rev_util=>check_server( ).
+    IF rs-error IS NOT INITIAL. RETURN. ENDIF.
     DATA ls TYPE ty_plan.
     plan( EXPORTING iv_target = iv_target iv_action = 'CYCLE'
           IMPORTING es_plan = ls ev_error = rs-error ).
     IF rs-error IS NOT INITIAL. RETURN. ENDIF.
+
+    " The log holds keys, or whole rows, of the source: reading it needs the right
+    " on the source. That the plan names the source of this log is checked by the
+    " log's name, which is made from the source's.
+    rs-error = zcl_erpl_rev_util=>check_source( ls-source ).
+    IF rs-error IS NOT INITIAL. RETURN. ENDIF.
+    DATA lv_log TYPE string.
+    IF fits( EXPORTING iv_sql = ls-read_from iv_shape = c_sql_read
+             IMPORTING ev_name = lv_log ) = abap_false
+       OR lv_log <> stem( ) && replace( val = to_upper( ls-source ) pcre = `[^A-Z0-9]`
+                                        with = `_` occ = 0 ) && `_LOG`.
+      rs-error = |not the change log of { ls-source }, so it was not read: { ls-read_from }|.
+      RETURN.
+    ENDIF.
 
     " Stage the new log rows (seq > current position) into a DuckDB staging table
     " via the ADBC native read — the server then coalesces + applies them.
@@ -340,6 +448,7 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
     DATA(lr) = zcl_erpl_rev_util=>replicate_native(
       iv_from   = ls-read_from
       iv_target = lv_stg
+      iv_own_log = abap_true
       iv_where  = |"{ ls-seq_col }" > { ls-position }| ).
     IF lr-error IS NOT INITIAL. rs-error = lr-error. RETURN. ENDIF.
 
@@ -450,6 +559,8 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD teardown.
+    rv_error = zcl_erpl_rev_util=>check_server( ).
+    IF rv_error IS NOT INITIAL. RETURN. ENDIF.
     DATA ls TYPE ty_plan.
     plan( EXPORTING iv_target = iv_target iv_action = 'DISABLE'
           IMPORTING es_plan = ls ev_error = rv_error ).

@@ -103,7 +103,7 @@ A registered RFC server (`RfcCreateServer`/`RfcLaunchServer`) hosts a handful of
 function modules whose payloads are **JSON / binary-sXML over scalar `STRING`
 params** — schema-generic, so no custom DDIC structures.
 
-**DuckDB 1.5.5** (parquet + json + quack built in) is linked **statically**, as are
+**DuckDB 2.0.1** (parquet + json + quack built in) is linked **statically**, as are
 libstdc++/libgcc and the `erpl-proto` RFC implementation. That is what makes a bundle
 a single file with nothing beside it — and a from-source build is the same
 configuration, so what you build locally is what ships.
@@ -116,14 +116,15 @@ CLI flags override env (**flag > env > default**); `--help` prints the full surf
 
 | Concern | Flag | Env var | Default |
 |---|---|---|---|
-| Gateway PROGRAM_ID | `--program-id` | `ERPL_REV_PROGRAM_ID` | `ERPL_REV` |
+| Name of this server ([a second one](server.md#a-second-server-at-the-same-sap-system)) | `--destination` | `ERPL_REV_DESTINATION` | `ERPL_REV` |
+| Gateway PROGRAM_ID | `--program-id` | `ERPL_REV_PROGRAM_ID` | the destination |
 | Gateway host / service | `--gwhost` / `--gwserv` | `ERPL_REV_GWHOST` / `ERPL_REV_GWSERV` | `localhost` / `3300` |
 | Parallel registrations | — | `ERPL_REV_REG_COUNT` | `5` |
 | Reach the gateway through a tunnel | `--tunnel-secret <name>` | `ERPL_REV_TUNNEL_SECRET` | — (off; see [docs/tunnel.md](tunnel.md)) |
 | Tunnel far end / near end | `--tunnel-target` / `--tunnel-local-port` | `ERPL_REV_TUNNEL_TARGET` / `ERPL_REV_TUNNEL_LOCAL_PORT` | the gateway / a free loopback port |
 | Disable quack | `--no-quack` | `ERPL_REV_NO_QUACK` | quack is **on**, bound to loopback |
 | Quack bind / token | `--quack-listen` / `--quack-token` | `ERPL_REV_QUACK_LISTEN` / `ERPL_REV_QUACK_TOKEN` | `quack:localhost` (port 9494) / random |
-| DuckDB file | `--db <path>` | `ERPL_REV_DB_PATH` | `erpl-rev.duckdb` (`:memory:` for in-mem) |
+| DuckDB file | `--db <path>` | `ERPL_REV_DB_PATH` | `erpl-rev.duckdb`, for another server `erpl-rev-<destination>.duckdb` (`:memory:` for in-mem) |
 | Boot init SQL | `--init-sql` / `--init-file` | `ERPL_REV_DUCKDB_INIT` | — (ATTACH/secrets for external/cloud targets) |
 | Telemetry opt-out | `--no-telemetry` | `ERPL_REV_NO_TELEMETRY` / `DATAZOO_DISABLE_TELEMETRY` | on by default ([what is sent](../TELEMETRY.md)) |
 | Self-check & exit | `--smoke` | — | — |

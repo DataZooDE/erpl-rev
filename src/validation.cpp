@@ -1,4 +1,5 @@
 #include "validation.hpp"
+#include "sql_name.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -20,7 +21,7 @@ std::string Upper(const std::string &s) {
 }  // namespace
 
 std::string DuckExpr(const Field &f) {
-    const auto c = Lower(f.name);
+    const auto c = sqlname::QuoteIdent(Lower(f.name));
     const auto t = Upper(f.datatype);
 
     // Everything coalesces: a NULL anywhere in the concatenation swallows the
@@ -91,7 +92,7 @@ Plan BuildPlan(const Policy &p, const std::string &target, const std::vector<Fie
     for (const auto &f : fields) {
         if (!IsComparable(f)) continue;
         if (!order.empty()) order += ",";
-        order += Lower(f.name);
+        order += sqlname::QuoteIdent(Lower(f.name));
     }
 
     // Ordered, always: two unordered result sets cannot be compared row by row.

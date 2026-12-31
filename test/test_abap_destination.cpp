@@ -1,0 +1,287 @@
+// More than one server at one SAP system: every call, job and report of the
+// delivered ABAP has to stay with the server of its session.
+//
+// There is no ABAP compiler here. These read the delivered sources as text:
+// they show that no place was forgotten, not that the code compiles or works.
+#include <catch2/catch_test_macros.hpp>
+
+#include <regex>
+#include <string>
+#include <vector>
+
+#include "abap_assets.hpp"
+
+using namespace erpl_rev;
+
+namespace {
+
+// The source without its comments: full lines starting with * and the rest of
+// a line after a double quote outside a literal.
+std::string Code(std::string_view text) {
+    std::string out;
+    char quote = 0;
+    bool comment = false, start = true;
+    for (char c : text) {
+        if (c == '\n') { out += c; quote = 0; comment = false; start = true; continue; }
+        if (start && c == '*') comment = true;
+        start = false;
+        if (comment) continue;
+        if (quote) { if (c == quote) quote = 0; }
+        else if (c == '\'' || c == '`' || c == '|') quote = c;
+        else if (c == '"') { comment = true; continue; }
+        out += c;
+    }
+    return out;
+}
+
+std::string Source(const std::string &name) {
+    for (const auto &a : abap::ProductionAssets())
+        if (a.name == name) return Code(a.text);
+    FAIL("no such asset " << name);
+    return {};
+}
+
+const std::vector<std::string> kReports = {"Z_ERPL_REV_REPLICATE", "Z_ERPL_REV_DELTA",
+                                           "Z_ERPL_REV_DAEMON", "Z_ERPL_REV_SQL",
+                                           "Z_ERPL_REV_REPL_WORKER"};
+
+} // namespace
+
+TEST_CASE("abap: no call goes to a fixed destination", "[destination][abap]") {
+    const std::regex dest(R"(\bDESTINATION\s+([^\s.]+))");
+    for (const auto &a : abap::ProductionAssets()) {
+        // The probe asks each destination by name; the setup class creates ERPL_REV.
+        if (a.name == "ZCL_ERPL_REV_DIAG" || a.name == "ZCL_ERPL_REV_SETUP" ||
+            a.name == "ZCL_ERPL_REV_MKFM") continue;
+        const std::string code = Code(a.text);
+        for (std::sregex_iterator i(code.begin(), code.end(), dest), end; i != end; ++i) {
+            const std::string to = (*i)[1];
+            INFO(a.name << ": DESTINATION " << to);
+            // probe_server pings the destination it is given.
+            CHECK((to == "gv_dest" || to == "zcl_erpl_rev_util=>gv_dest" ||
+                   (to == "iv_dest" && a.name == "ZCL_ERPL_REV_UTIL")));
+        }
+    }
+}
+
+TEST_CASE("abap: no job has a fixed name", "[destination][abap]") {
+    const std::regex job(R"(['`|]ERPL_REV_(DELTA|DAEMON|CYCLE)\b)");
+    for (const auto &a : abap::ProductionAssets()) {
+        INFO(a.name);
+        CHECK_FALSE(std::regex_search(Code(a.text), job));
+    }
+}
+
+TEST_CASE("abap: a submitted report gets the destination", "[destination][abap]") {
+    const std::regex submit(
+        R"(SUBMIT\s+z_erpl_rev_(replicate|delta|daemon|sql|repl_worker)\b([^.]*)\.)",
+        std::regex::icase);
+    int seen = 0;
+    for (const auto &a : abap::ProductionAssets()) {
+        const std::string code = Code(a.text);
+        for (std::sregex_iterator i(code.begin(), code.end(), submit), end; i != end; ++i) {
+            ++seen;
+            INFO(a.name << ": " << i->str());
+            CHECK(std::regex_search(i->str(), std::regex(R"(p_rfcd\s*=\s*(zcl_erpl_rev_util=>)?gv_dest)")));
+        }
+    }
+    CHECK(seen == 4);
+}
+
+TEST_CASE("abap: every report takes the destination before its first call", "[destination][abap]") {
+    for (const auto &name : kReports) {
+        INFO(name);
+        const std::string code = Source(name);
+        CHECK(std::regex_search(code, std::regex(R"(p_rfcd\s+TYPE rfcdest DEFAULT 'ERPL_REV')")));
+        // The console runs its queries on the screen and never leaves it.
+        const auto from = code.find(name == "Z_ERPL_REV_SQL" ? "\nAT SELECTION-SCREEN.\n"
+                                                             : "\nSTART-OF-SELECTION.");
+        REQUIRE(from != std::string::npos);
+        std::smatch use, call;
+        const std::string events = code.substr(from);
+        REQUIRE(std::regex_search(events, use, std::regex(R"(use_destination\( p_rfcd \))")));
+        if (std::regex_search(events, call,
+                              std::regex(R"(PERFORM |CALL FUNCTION 'Z_DUCKDB|zcl_erpl_rev_(delta|cdc)=>|zcl_erpl_rev_util=>(query|replicate))")))
+            CHECK(use.position() < call.position());
+    }
+}
+
+TEST_CASE("abap: each server has its own APE subscription", "[destination][abap]") {
+    const std::string delta = Source("ZCL_ERPL_REV_DELTA");
+    CHECK(delta.find("iv_sub = is_state-subscriber_process") == std::string::npos);
+    CHECK(delta.find("iv_sub = ls_state-subscriber_process") == std::string::npos);
+    CHECK(delta.find("{ is_state-subscriber_process }") == std::string::npos);
+    CHECK(delta.find("METHOD ape_sub_name.") != std::string::npos);
+}
+
+TEST_CASE("abap: every way to load or to run a cycle first asks whether one server answers",
+          "[destination][abap]") {
+    struct Way { const char *cls; const char *method; const char *before; };
+    const Way ways[] = {
+        {"ZCL_ERPL_REV_UTIL", "replicate", "describe_table("},
+        {"ZCL_ERPL_REV_UTIL", "replicate_parallel", "describe_table("},
+        {"ZCL_ERPL_REV_UTIL", "replicate_portions", "describe_table("},
+        {"ZCL_ERPL_REV_UTIL", "replicate_native", "execute_query("},
+        {"ZCL_ERPL_REV_CDC", "provision", "SELECT "},
+        {"ZCL_ERPL_REV_CDC", "repair_exec", "exec_native("},
+        {"ZCL_ERPL_REV_CDC", "teardown", "plan("},
+        {"ZCL_ERPL_REV_CDC", "run", "plan("},
+        {"ZCL_ERPL_REV_DELTA", "run", "state("},
+        {"ZCL_ERPL_REV_DELTA", "run", "try_lease("},
+        {"ZCL_ERPL_REV_CLIDRV", "drain", "claim("},
+    };
+    for (const auto &w : ways) {
+        const std::string cls = w.cls, name = w.method;
+        INFO(cls << "=>" << name << " before " << w.before);
+        const std::string all = Source(cls);
+        const auto at = all.find("METHOD " + name + ".");
+        REQUIRE(at != std::string::npos);
+        const std::string body = all.substr(at, all.find("ENDMETHOD.", at) - at);
+        const auto asks = body.find("check_server(");
+        CHECK(asks != std::string::npos);
+        CHECK(asks < body.find(w.before));
+    }
+    // The reports with work of their own.
+    const std::string delta = Source("Z_ERPL_REV_DELTA");
+    const auto asks = delta.find("zcl_erpl_rev_util=>check_server( )");
+    REQUIRE(asks != std::string::npos);
+    CHECK(delta.rfind("=>schedule(") < asks);   // removing a job goes on working
+    CHECK(asks < delta.find("PERFORM drain_cli"));
+    const std::string daemon = Source("Z_ERPL_REV_DAEMON");
+    const auto from = daemon.find("\nSTART-OF-SELECTION.");
+    const auto d = daemon.find("zcl_erpl_rev_util=>check_server( )", from);
+    REQUIRE(d != std::string::npos);
+    CHECK(daemon.find("use_destination( p_rfcd )", from) < d);
+    CHECK(d < daemon.find("PERFORM ", from));
+}
+
+namespace {
+
+std::string Method(const std::string &asset, const std::string &name) {
+    const std::string all = Source(asset);
+    const auto at = all.find("METHOD " + name + ".");
+    REQUIRE(at != std::string::npos);
+    return all.substr(at, all.find("ENDMETHOD.", at) - at);
+}
+
+bool Has(const std::string &text, const std::string &part) {
+    return text.find(part) != std::string::npos;
+}
+
+} // namespace
+
+TEST_CASE("The periodic job gets its interval in the types SAP takes", "[abap][schedule]") {
+    // JOB_CLOSE takes minutes, hours and days as digits of a fixed length. A number of
+    // type i ends with CX_SY_DYN_CALL_ILLEGAL_TYPE, and two digits hold no 120 minutes.
+    const std::string body = Method("ZCL_ERPL_REV_DELTA", "schedule");
+    CHECK(body.find("prdmins = lv_min") == std::string::npos);
+    for (const char *f : {"prdmins", "prdhours", "prddays"}) {
+        INFO(f);
+        CHECK(body.find("TYPE tbtcjob-" + std::string(f)) != std::string::npos);
+        CHECK(body.find(std::string(f) + " = lv_") != std::string::npos);
+    }
+    CHECK(body.find("lv_min MOD 60") != std::string::npos);
+    // Nothing half made stays behind when the last step fails.
+    const auto close = body.find("CALL FUNCTION 'JOB_CLOSE'");
+    REQUIRE(close != std::string::npos);
+    CHECK(body.find("ERROR: every", 0) < close);
+}
+
+TEST_CASE("abap: a destination is ERPL_REV or ERPL_REV_<something>", "[destination][abap]") {
+    const std::string use = Method("ZCL_ERPL_REV_UTIL", "use_destination");
+    CHECK(Has(use, "NP 'ERPL_REV_*'"));
+    CHECK(Has(use, "strlen( lv_d ) > 25"));
+    CHECK(Has(use, "CS '__'"));
+    CHECK(Has(use, "CP '*_'"));
+    CHECK(Has(use, "CN 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_'"));
+    CHECK(Has(use, "or a name that starts with ERPL_REV_"));
+    // No name holds two underscores, so two servers never build the same one.
+    CHECK(Has(Method("ZCL_ERPL_REV_DELTA", "ape_sub_name"),
+              "|{ rv }__{ substring_after( val = lv_dest sub = `ERPL_REV_` ) }|"));
+}
+
+TEST_CASE("abap: after a refused destination the session has no server", "[destination][abap]") {
+    const std::string use = Method("ZCL_ERPL_REV_UTIL", "use_destination");
+    const auto set = use.find("gv_dest = 'ERPL_REV_?'.");
+    REQUIRE(set != std::string::npos);
+    CHECK(set == use.find("gv_dest = "));
+    CHECK(set < use.find("rv_error ="));
+}
+
+TEST_CASE("abap: the periodic job of a deleted destination stops", "[destination][abap]") {
+    const std::string delta = Source("Z_ERPL_REV_DELTA");
+    CHECK(Has(delta, "lv_name CP 'ERPL_REV_*_DELTA'"));
+    const auto use = delta.find("use_destination(");
+    REQUIRE(use != std::string::npos);
+    CHECK(delta.find("use_destination( p_rfcd )") == use);
+    CHECK(delta.find("use_destination(", use + 1) == std::string::npos);
+}
+
+TEST_CASE("abap: the server field is offered when there is another server, and its label fits",
+          "[destination][abap]") {
+    for (const char *name : {"Z_ERPL_REV_REPLICATE", "Z_ERPL_REV_DELTA", "Z_ERPL_REV_DAEMON",
+                             "Z_ERPL_REV_SQL"}) {
+        INFO(name);
+        const std::string code = Source(name);
+        std::smatch width, text;
+        REQUIRE(std::regex_search(code, width, std::regex(R"(COMMENT 1\((\d+)\) c_rfcd\b)")));
+        REQUIRE(std::regex_search(code, text, std::regex(R"(\bc_rfcd\s*=\s*'([^']*)')")));
+        CHECK(text[1].length() <= std::stoi(width[1]));
+    }
+    const std::string other = Method("ZCL_ERPL_REV_UTIL", "has_other_servers");
+    CHECK(Has(other, "LIKE 'ERPL/_REV/_%'"));
+    CHECK(Has(other, "lv_n > 0"));
+}
+
+// ERPL_REV with SALES__QA and ERPL_REV_QA with SALES would share one subscription.
+TEST_CASE("abap: a new APE subscriber name is not one that is taken", "[destination][abap]") {
+    const std::string reg = Method("ZCL_ERPL_REV_DELTA", "register");
+    // A name the target already holds stays usable, __ or not.
+    const auto fresh = reg.find("IF is_state-subscriber_process <> state( is_state-target )-subscriber_process.");
+    REQUIRE(fresh != std::string::npos);
+    const auto two = reg.find("IF lv_new CS '__'.");
+    REQUIRE(two != std::string::npos);
+    CHECK(fresh < two);
+    CHECK(Has(reg, "upper(subscriber_process)=upper('{ q( lv_new ) }')"));
+    CHECK(Has(reg, "upper(source_from)=upper('{ q( is_state-source_from ) }')"));
+    CHECK(Has(reg, "AND target<>'{ q( is_state-target ) }'"));
+    CHECK(Has(reg, "is already the subscriber name of target"));
+    CHECK(two < reg.find("INSERT INTO _erpl_rev_delta_state"));
+}
+
+// A type 3 destination ERPL_REV_QA is refused; the next call must not go to it.
+TEST_CASE("abap: a destination is taken only after every check", "[destination][abap]") {
+    const std::string use = Method("ZCL_ERPL_REV_UTIL", "use_destination");
+    const auto last = use.rfind("rv_error =");
+    REQUIRE(last != std::string::npos);
+    const auto take = use.find("gv_dest = lv_d.");
+    REQUIRE(take != std::string::npos);
+    CHECK(last < take);
+}
+
+// A worker started by hand, or late, cannot rely on what its coordinator asked.
+TEST_CASE("abap: a parallel worker asks check_server too", "[destination][abap]") {
+    const std::string body = Method("ZCL_ERPL_REV_UTIL", "replicate");
+    const auto asks = body.find("check_server(");
+    REQUIRE(asks != std::string::npos);
+    CHECK_FALSE(Has(body.substr(0, asks), "IF "));
+}
+
+// SAP hands the calls to the registrations of a program ID in a ring, so one
+// server answers as many times in a row as it registered itself.
+TEST_CASE("abap: a second server under one name is always found", "[destination][abap]") {
+    const std::string util = Source("ZCL_ERPL_REV_UTIL");
+    const auto from = util.find("METHOD probe_server.");
+    REQUIRE(from != std::string::npos);
+    const std::string probe = util.substr(from, util.find("ENDMETHOD.", from) - from);
+    CHECK(probe.find("sub = `regs=`") != std::string::npos);
+    CHECK(probe.find("lv_ask = lv_regs + 1.") != std::string::npos);
+    CHECK(probe.find("WHILE lv_n < lv_ask.") != std::string::npos);
+    // SAP refuses asynchronous calls to a registered server.
+    CHECK(probe.find("STARTING NEW TASK") == std::string::npos);
+    // A load asks as often as doctor does.
+    for (const auto &a : abap::ProductionAssets()) {
+        INFO(a.name);
+        CHECK(Code(a.text).find("iv_rounds") == std::string::npos);
+    }
+}

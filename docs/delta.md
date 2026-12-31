@@ -86,6 +86,15 @@ sizes engine handovers (default 20000); `micro:*` cadences are refused.
 Re-running `sync create` on an existing target is create-or-update, as with
 the other methods.
 
+[Another server](server.md#a-second-server-at-the-same-sap-system) than
+`ERPL_REV` adds the rest of its name in SAP (`SALES` becomes `SALES__QA` at
+`ERPL_REV_QA`), and the whole name may have 30 characters. For that reason a new
+name with `__` is refused, and so is a name that another target of the same CDS
+view already has. A target that already holds such a name keeps it. So before you
+add `ERPL_REV_QA`, look at `erpl-rev sync ls` of `ERPL_REV`: an old target with a
+name like `SALES__QA` would share its subscription with `SALES` of the new server.
+Drop it and create it again with another name first.
+
 Column subset (`--columns`): replicate only the named stream fields — the
 target will contain exactly those columns. Key columns you omit are added
 automatically. Unknown names fail at registration with a telling error. To
@@ -151,12 +160,15 @@ only the fields you pass. The flags map one-to-one onto the registry:
 | `--safety-secs` | `safety_secs` | overlap re-read, against late commits |
 | `--log` / `--no-log` | `log_enabled` | keep a per-target change log |
 | `--load-type-default` | `load_type_default` | `D`, `I`, `L` or `F` |
-| `--allow-empty-reload` | `allow_empty_reload` | permit an `F` that reads nothing |
+| `--allow-empty-reload` | `allow_empty_reload` | let a read with no rows empty the target (`SNAPSHOT`, `APE_FULL`, `F`) |
 | `--subscriber-process` | `subscriber_process` | APE only: SAP-side subscription name |
 | `--chunk-size` | `chunk_size` | APE only: engine handover size (default 20000) |
 | `--wireformat` | `wireformat` | APE only: engine wire-format string |
 | `--allow-unreleased` | `allow_unreleased` | APE only: accept unreleased CDS (WARN-logged) |
 | `--columns` | `columns` | APE only: replicate this subset by name (empty = all) |
+
+Give `--keys` and `--chg-col` (fields `keys` and `chg_col`) the plain SAP names,
+never in quotes. `ORDER` or `/BIC/ZFIELD` is right as it is.
 
 Trigger-CDC targets need one more step after this — `erpl-rev cdc provision` — see
 [`cdc.md`](cdc.md).
@@ -204,6 +216,22 @@ Seed the target with an initial full load first (`zcl_erpl_rev_util=>replicate`)
 then register; a WATERMARK/CHANGEDOC/INSERT_ONLY target is self-creating with its PK
 on the first cycle, and SNAPSHOT self-seeds the target from its staging structure.
 
+### When the source table changes shape (SNAPSHOT)
+
+A column **added** in SAP is added to the target by the next run, in the same
+transaction as the merge, so its values arrive in that run; the server logs a
+warning naming the columns. An existing change log gets the column too.
+
+This also applies to a target that was first seeded with `replicate --columns` and
+then registered as `SNAPSHOT`: a `SNAPSHOT` registration has no column subset
+(`--columns` is APE only), so the cycle reads the whole source and the target is
+widened to match.
+
+A column the target has and the source **no longer delivers** fails the run with an
+error naming it, and leaves the target as it was. Drop the column from the target,
+or drop the target and let the next run load it again. The same applies to a column
+you added to a snapshot target yourself.
+
 ### Parallel SNAPSHOT reload
 
 A SNAPSHOT cycle re-reads the whole source, so for large tables it can fan the read
@@ -219,6 +247,71 @@ after staging is loaded, so results are identical to a serial reload. If no suit
 numeric partition column is available (or no free batch work processes), the cycle
 **falls back to a serial reload** — never an error. WATERMARK/CHANGEDOC/INSERT_ONLY
 read only the changed slice and don't use this.
+
+## Only the wanted rows: a view in SAP
+
+To let only some rows of a table leave SAP, put the condition into a CDS view and
+replicate the view. The condition may look at another table, through a join. There
+is no filter option in erpl-rev for this: the view is the filter. The people who
+run the SAP system see it, approve it and transport it, and nobody can widen it
+from outside.
+
+For example, the flights whose connection starts in Germany
+([`zerpl_c_flights_de.ddls.abap`](../abap/zerpl_c_flights_de.ddls.abap)):
+
+```sql
+define view entity ZERPL_C_FLIGHTS_DE
+  as select from sflight as f
+    inner join   spfli   as c on  c.carrid = f.carrid
+                              and c.connid = f.connid
+{
+  key f.carrid    as Carrid,
+  key f.connid    as Connid,
+  key f.fldate    as Fldate,
+      f.seatsocc  as Seatsocc,
+      c.countryfr as Countryfr
+}
+where c.countryfr = 'DE'
+```
+
+```bash
+erpl-rev sync create flights_de --method SNAPSHOT \
+    --source ZERPL_C_FLIGHTS_DE --keys CARRID,CONNID,FLDATE
+erpl-rev sync run flights_de
+```
+
+- Select the field of the condition into the view (`Countryfr` here). Each row
+  then shows on arrival why it was sent.
+- Read the tables directly, not another view. Only the text of the view that you
+  replicate is kept (below).
+- Do not put the client into the view. SAP adds it to the join and to every read.
+
+What each method does with such a view:
+
+| Event | `SNAPSHOT` | `WATERMARK` |
+|---|---|---|
+| A row is new or changed | arrives | arrives, if the change column of the view moves with it |
+| A row is deleted, or no longer meets the condition | leaves the target | stays until a full reload (`sync run <target> --load-type F`) |
+| The condition of the view is changed | right with the next run | needs a full reload |
+
+Start with `SNAPSHOT`. If a run takes too long, use `WATERMARK` and a full reload
+from time to time. `INSERT_ONLY` and `CHANGEDOC` read by the keys of one table, so
+they miss changes that come through the join. [Triggers](cdc.md) are refused for a
+view.
+
+**A long text field.** A view can hold one field of type `LCHR`, as its last
+field, directly after its length field. Neither a view nor Open SQL can cut such a
+field, so it leaves SAP whole. `sync validate` sorts by every field, which ABAP
+does not allow for `LCHR`, so do not expect it to work on such a view (not tried).
+
+**Which text was used.** Before each run of a target and before each full load,
+the text the view has in SAP at that moment is written to
+`_erpl_rev_source_def`, with the time it was first and last used. A changed text
+starts a new row. `sync show <target>` prints the text in force and since when.
+This record is made where it can be: it never stops a load.
+
+See [`security.md`](security.md#6b-sending-only-some-rows-and-columns) for access
+control and for what a view does not protect from.
 
 ## Running cycles
 
@@ -242,6 +335,15 @@ for sub-minute targets (APE targets use hourly or slower cadences).
   the job step) or a `p_loop` watch loop (`p_secs` interval, `p_dur` duration) for
   sub-minute micro-batch during a demo.
 
+### Several `sync run` at once
+
+Runs of **different** targets can be started at the same time. Every CLI queues a
+command and starts a driver, and the drivers share the queue: each command is
+executed once, possibly by another CLI's driver, and each CLI waits for its own
+command to finish (up to `--timeout` seconds; after that it exits 3 and says how to
+look it up). Runs of the **same** target are serialised by the lease: a run that
+finds it held is skipped.
+
 ## Running it periodically (the cron)
 
 The supported way to run delta on a schedule is **one periodic SAP background job**
@@ -253,7 +355,7 @@ single 1-minute job drives mixed cadences (a `micro:120` target every ~2 min, a
 Install/remove the job from the report (or `Z_ERPL_REV_REPLICATE`'s Delta tab):
 
 - `Z_ERPL_REV_DELTA` with **`p_sched`** + **`p_min`** → installs a periodic job
-  `ERPL_REV_DELTA` that starts now and repeats every `p_min` minutes (`1` = every
+  `ERPL_REV_DELTA` (`<destination>_DELTA` for [another server](server.md#a-second-server-at-the-same-sap-system)) that starts now and repeats every `p_min` minutes (`1` = every
   minute, `30` = every 30 min). Re-running it just re-times the job.
 - **`p_unsch`** → removes the job.
 - Programmatically: `zcl_erpl_rev_delta=>schedule( iv_minutes = 1 )` /
@@ -364,6 +466,18 @@ emptied, set `allow_empty_reload` on the target and run it again:
 ```bash
 erpl-rev sync create <target> --allow-empty-reload ...   # at registration
 ```
+
+**`SNAPSHOT` and `APE_FULL` follow the same rule.** A run whose source gave no
+rows, against a target that holds rows, fails and leaves the target as it was.
+The first load of an empty source works. If your source is really empty at times,
+for example a table that is worked off to nothing, register the target with
+`--allow-empty-reload`. `sync create` is create-or-update: run it again with the
+options you used before and add the flag. Give `--cadence` again too, or it
+falls back to `nightly`.
+
+This rule is about runs of a target. A full load with `replicate` still replaces
+its target with what it reads, also when that is nothing. `mass run` stops with
+"has no rows to load" before it touches the target.
 
 ### The quiet cycle
 

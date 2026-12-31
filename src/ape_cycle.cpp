@@ -9,6 +9,7 @@
 #include "ape_envelope.hpp"
 #include "duckdb_bridge.hpp"
 #include "json_util.hpp"
+#include "sql_name.hpp"
 #include "sxml_binary.hpp"
 
 namespace erpl_rev {
@@ -217,7 +218,7 @@ ApeDeltaCounts MergeDeltaEnvelope(DuckDbBridge &db, const std::string &target,
         std::map<std::string, std::string, std::less<>> types;
         for (const auto &c : desc) types[Upper(c.name)] = c.type;
         std::string list = keys.size() > 1 ? "(" : "";
-        for (size_t i = 0; i < keys.size(); i++) list += (i ? "," : "") + keys[i];
+        list += sqlname::QuoteList(keys);
         if (keys.size() > 1) list += ")";
         std::string vals;
         for (const auto &key : dkeys) {

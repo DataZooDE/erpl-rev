@@ -24,6 +24,7 @@
 #endif
 
 #include "cli_common.hpp"
+#include "db_client.hpp"
 #include "commands.hpp"
 #include "duckdb_bridge.hpp"
 #include "temp_path.hpp"
@@ -308,6 +309,11 @@ TEST_CASE("driver classrun errors surface instead of bare PENDING", "[cli]") {
           "'ThSAPOCMINIT', communication rc: CM_ALLOCATE_FAILURE_RETRY (cmRc=2)).");
     CHECK(erpl_rev::cmd::DriverErrorFromOutput("ERPL-DRV id=3;status=DONE;") == "");
     CHECK(erpl_rev::cmd::DriverErrorFromOutput("some unrelated console noise") == "");
+    // An error of another command in the same drain is not the driver's own.
+    CHECK(erpl_rev::cmd::DriverErrorFromOutput(
+              "ERPL-DRV count=1\nERPL-DRV id=3;verb=sync_run;status=ERROR;result=;error=other\n") == "");
+    CHECK(erpl_rev::cmd::DriverErrorFromOutput(
+              "ERPL-DRV count=0\nERPL-DRV error=no such server\n") == "no such server");
     CHECK(erpl_rev::cmd::DriverErrorFromOutput("") == "");
 }
 
@@ -341,4 +347,307 @@ TEST_CASE("sync help answers about the verb", "[cli]") {
     CHECK_THAT(overview, ContainsSubstring("ls"));
     CHECK_THAT(overview, ContainsSubstring("drop"));
     CHECK(erpl_rev::cmd::SyncHelpText("frobnicate") == overview);
+}
+
+// ---------------------------------------------------------------------------
+// More than one server at one SAP system: each has a name, its destination.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("destination: which names are allowed", "[cli][destination]") {
+    for (std::string good : {"ERPL_REV", "ERPL_REV_QA", "erpl_rev_qa", "ERPL_REV_2",
+                             "ERPL_REV_ABCDEFGHIJKLMNOP"}) {   // 25
+        INFO(good);
+        CHECK(CheckDestination(good).empty());
+    }
+    std::string lower = "erpl_rev_qa";
+    CheckDestination(lower);
+    CHECK(lower == "ERPL_REV_QA");
+    for (std::string bad : {"", "QA", "ERPL_RE", "ERPL_REV_", "ERPL_REV__QA", "ERPL_REV-QA",
+                            "ERPL_REV QA", "ERPL_REV'", "ERPL_REV_ABCDEFGHIJKLMNOPQ",   // 26
+                            "ERPL_REV2", "ERPL_REVERSE", "ERPL_REV_QA_"}) {
+        INFO(bad);
+        CHECK_FALSE(CheckDestination(bad).empty());
+    }
+    CHECK(CheckProgramId("SOMETHING_ELSE", "ERPL_REV").empty());
+    CHECK_FALSE(CheckProgramId("A B", "ERPL_REV").empty());
+    CHECK_FALSE(CheckProgramId(std::string(65, 'A'), "ERPL_REV").empty());
+    // The program ID ERPL_REV is that of the server ERPL_REV and of no other.
+    CHECK(CheckProgramId("ERPL_REV", "ERPL_REV").empty());
+    CHECK(CheckProgramId("ERPL_REV_QA", "ERPL_REV").empty());
+    CHECK_THAT(CheckProgramId("ERPL_REV", "ERPL_REV_QA"),
+               ContainsSubstring("belongs to the server ERPL_REV. Leave --program-id and "
+                                 "ERPL_REV_PROGRAM_ID away, or give ERPL_REV_QA one of its own."));
+}
+
+TEST_CASE("destination: asked, then what the server says, then ERPL_REV", "[cli][destination]") {
+    std::string why;
+    CHECK(ResolveDestination("", "", "x", why) == "ERPL_REV");
+    CHECK(why.empty());
+    CHECK(ResolveDestination("", "ERPL_REV_QA", "x", why) == "ERPL_REV_QA");
+    CHECK(ResolveDestination("ERPL_REV_QA", "", "x", why) == "ERPL_REV_QA");
+    CHECK(ResolveDestination("ERPL_REV_QA", "ERPL_REV_QA", "x", why) == "ERPL_REV_QA");
+    CHECK(why.empty());
+    ResolveDestination("ERPL_REV_QA", "ERPL_REV", "server at quack:localhost:9494", why);
+    CHECK(why == "The server at quack:localhost:9494 is ERPL_REV. You asked for ERPL_REV_QA. "
+                 "Nothing was done.");
+}
+
+TEST_CASE("destination: the program id follows the name", "[cli][destination]") {
+    // flag pid, flag destination, env pid, env destination, config pid
+    CHECK(ResolveProgramId("", "", "", "", "") == "ERPL_REV");
+    CHECK(ResolveProgramId("MINE", "", "", "", "") == "MINE");
+    CHECK(ResolveProgramId("", "ERPL_REV_QA", "", "", "") == "ERPL_REV_QA");
+    // A forgotten variable or a saved value does not win over --destination.
+    CHECK(ResolveProgramId("", "ERPL_REV_QA", "OLD", "", "SAVED") == "ERPL_REV_QA");
+    CHECK(ResolveProgramId("", "", "", "ERPL_REV_QA", "SAVED") == "ERPL_REV_QA");
+    CHECK(ResolveProgramId("", "", "OLD", "ERPL_REV_QA", "") == "OLD");
+    CHECK(ResolveProgramId("MINE", "ERPL_REV_QA", "", "", "") == "MINE");
+    // The gateway tells small from capital letters; a destination is in capitals.
+    CHECK(ResolveProgramId("", "erpl_rev_qa", "", "", "") == "ERPL_REV_QA");
+    CHECK(ResolveProgramId("", "", "", "erpl_rev_qa", "") == "ERPL_REV_QA");
+    CHECK(ResolveProgramId("MyRev", "erpl_rev_qa", "", "", "") == "MyRev");
+    CHECK(ResolveProgramId("", "", "MyRev", "erpl_rev_qa", "") == "MyRev");
+    CHECK(JobName("", "DELTA") == "ERPL_REV_DELTA");
+    CHECK(JobName("ERPL_REV_QA", "DAEMON") == "ERPL_REV_QA_DAEMON");
+}
+
+TEST_CASE("destination: the ping answer keeps its start and ends with the name", "[cli][destination]") {
+    CHECK(PingAnswer("hi", "1a2b3c4d", 5, "ERPL_REV_QA") ==
+          "PONG from erpl-rev: hi [id=1a2b3c4d regs=5 destination=ERPL_REV_QA]");
+    // RESPTEXT holds 255 characters: a long request is cut, the bracket stays.
+    const auto a = PingAnswer(std::string(255, 'x'), "1a2b3c4d", 16, "ERPL_REV");
+    CHECK(a.size() == 255);
+    CHECK_THAT(a, Catch::Matchers::EndsWith(" [id=1a2b3c4d regs=16 destination=ERPL_REV]"));
+    CHECK(NewServerId().size() == 8);
+    CHECK(NewServerId() != NewServerId());
+}
+
+TEST_CASE("destination: one state file per server", "[cli][destination]") {
+    TempHome home;
+    ServerState a;
+    a.quack_listen = "quack:localhost:9494";
+    a.pid = static_cast<long>(ERPL_GETPID());
+    ServerState b = a;
+    b.destination = "ERPL_REV_QA";
+    b.quack_listen = "quack:localhost:5555";
+    ServerState c = b;
+    c.destination = "ERPL_REV_T2";
+
+    REQUIRE(WriteServerState(b));
+    CHECK(ServerStatePath("ERPL_REV").filename() == "server.json");
+    CHECK(ServerStatePath("ERPL_REV_QA").filename() == "server-ERPL_REV_QA.json");
+
+    ServerState out;
+    std::string why;
+    // Without a name only ERPL_REV is meant, also when another one runs alone.
+    CHECK_FALSE(FindServerState("", out, why));
+    CHECK(why == "ERPL_REV does not run here. Running: ERPL_REV_QA. Name one with "
+                 "--destination or ERPL_REV_DESTINATION. Nothing was done.");
+    REQUIRE(WriteServerState(c));
+    CHECK_FALSE(FindServerState("", out, why));
+    CHECK_THAT(why, ContainsSubstring("Running: ERPL_REV_QA, ERPL_REV_T2."));
+    // ERPL_REV runs: it is the one without a name.
+    REQUIRE(WriteServerState(a));
+    REQUIRE(FindServerState("", out, why));
+    CHECK(out.destination == "ERPL_REV");
+    REQUIRE(FindServerState("ERPL_REV_QA", out, why));
+    CHECK(out.quack_listen == b.quack_listen);
+    CHECK_FALSE(FindServerState("ERPL_REV_ZZ", out, why));
+    CHECK(why.empty());
+
+    // Stopping one leaves the others.
+    RemoveServerState("ERPL_REV_QA");
+    CHECK_FALSE(std::filesystem::exists(ServerStatePath("ERPL_REV_QA")));
+    CHECK(std::filesystem::exists(ServerStatePath("ERPL_REV")));
+    CHECK(std::filesystem::exists(ServerStatePath("ERPL_REV_T2")));
+}
+
+#ifndef _WIN32
+TEST_CASE("destination: stopping a server leaves a file another process wrote", "[cli][destination]") {
+    TempHome home;
+    ServerState a;
+    a.quack_listen = "quack:localhost:9494";
+    a.pid = static_cast<long>(::getppid());   // alive, and not this process
+    REQUIRE(WriteServerState(a));
+    RemoveServerState("ERPL_REV");
+    CHECK(std::filesystem::exists(ServerStatePath()));
+}
+#endif
+
+TEST_CASE("destination: the server writes its name, opening the file does not", "[cli][destination]") {
+    TempHome home;
+    const auto file = (home.path() / "d.duckdb").string();
+    auto ask = [&] {
+        auto db = erpl_rev::dbc::Db::Open(erpl_rev::dbc::Detect(file, "", ""));
+        return erpl_rev::dbc::ServerDestination(db);
+    };
+    CHECK(ask() == "ERPL_REV");   // no view: an older server, or none yet
+    {
+        erpl_rev::DuckDbBridge db(file);
+        erpl_rev::dbc::WriteServerView(db, "ERPL_REV_QA", "ERPL_REV_QA");
+    }
+    CHECK(ask() == "ERPL_REV_QA");   // a command that opens the file keeps it
+    CHECK(ask() == "ERPL_REV_QA");
+}
+
+namespace {
+
+// UseServer as every command calls it, in an empty folder of its own.
+struct Command {
+    TempHome home;
+    EnvGuard env;
+    std::filesystem::path back = std::filesystem::current_path();
+    Command() {
+        env.Unset("ERPL_REV_DESTINATION");
+        env.Unset("ERPL_REV_DB_PATH");
+        std::filesystem::current_path(home.path());
+    }
+    ~Command() { std::filesystem::current_path(back); }
+    bool Empty() const {
+        for (const auto &e : std::filesystem::directory_iterator(home.path()))
+            if (e.path().extension() == ".duckdb") return false;
+        return true;
+    }
+    std::string File(const std::string &name, const std::string &server) {
+        const auto file = (home.path() / name).string();
+        erpl_rev::DuckDbBridge db(file);
+        erpl_rev::dbc::WriteServerView(db, server, server);
+        return file;
+    }
+    void Runs(const std::string &server) {
+        ServerState st;
+        st.destination = server;
+        st.quack_listen = "quack:localhost:1";   // nobody answers there
+        st.pid = static_cast<long>(ERPL_GETPID());
+        REQUIRE(WriteServerState(st));
+    }
+};
+
+} // namespace
+
+TEST_CASE("destination: without a name a command means ERPL_REV only", "[cli][destination]") {
+    Command c;
+    c.Runs("ERPL_REV_QA");
+    for (const bool preview : {false, true}) {
+        erpl_rev::cmd::Options o;
+        o.dry_run = preview;
+        CHECK(erpl_rev::cmd::UseServer(o) == 2);
+        CHECK(c.Empty());
+    }
+}
+
+TEST_CASE("destination: a named server without server and database makes no file",
+          "[cli][destination]") {
+    Command c;
+    for (const std::string db : {"", "t9.duckdb"}) {
+        erpl_rev::cmd::Options o;
+        o.destination = "ERPL_REV_T9";
+        o.db_path = db;
+        CHECK(erpl_rev::cmd::UseServer(o) == 2);
+        CHECK(c.Empty());
+    }
+}
+
+TEST_CASE("destination: a preview shows the server the command would use", "[cli][destination]") {
+    Command c;
+    erpl_rev::cmd::Options base;
+    SECTION("asks an existing file") {
+        base.db_path = c.File("t2.duckdb", "ERPL_REV_T2");
+        for (const bool abap : {false, true}) {
+            auto o = base;
+            (abap ? o.print_abap : o.dry_run) = true;
+            CHECK(erpl_rev::cmd::UseServer(o) == 0);
+            CHECK(o.destination == "ERPL_REV_T2");
+        }
+    }
+    SECTION("takes a name asked for without asking anybody") {
+        auto o = base;
+        o.dry_run = true;
+        o.destination = "erpl_rev_t9";
+        CHECK(erpl_rev::cmd::UseServer(o) == 0);
+        CHECK(o.destination == "ERPL_REV_T9");
+        CHECK(c.Empty());
+    }
+    SECTION("takes the name from the state file") {
+        c.Runs("ERPL_REV");
+        auto o = base;
+        o.print_abap = true;
+        CHECK(erpl_rev::cmd::UseServer(o) == 0);
+        CHECK(o.destination == "ERPL_REV");
+    }
+    SECTION("goes on with ERPL_REV when it cannot ask") {
+        const auto file = c.home.path() / "broken.duckdb";
+        std::ofstream(file) << std::string(8192, 'x');
+        auto o = base;
+        o.db_path = file.string();
+        o.dry_run = true;
+        CHECK(erpl_rev::cmd::UseServer(o) == 0);
+        CHECK(o.destination == "ERPL_REV");
+    }
+    SECTION("creates no file") {
+        auto o = base;
+        o.dry_run = true;
+        CHECK(erpl_rev::cmd::UseServer(o) == 0);
+        CHECK(o.destination == "ERPL_REV");
+        CHECK(c.Empty());
+    }
+}
+
+TEST_CASE("destination: a server never takes the database of another one", "[cli][destination]") {
+    TempHome home;
+    erpl_rev::DuckDbBridge db((home.path() / "d.duckdb").string());
+    auto names = [&] { return db.Query("SELECT destination FROM erpl_rev_server").rows.at(0); };
+    // A database without the view is fine, and so is the same name again.
+    erpl_rev::dbc::WriteServerView(db, "ERPL_REV", "ERPL_REV");
+    erpl_rev::dbc::WriteServerView(db, "ERPL_REV", "ERPL_REV");
+    CHECK_THROWS_WITH(erpl_rev::dbc::WriteServerView(db, "ERPL_REV_QA", "ERPL_REV_QA"),
+                      ContainsSubstring("belongs to the server ERPL_REV. Give ERPL_REV_QA its own "
+                                        "file with --db") &&
+                          ContainsSubstring("DROP VIEW erpl_rev_server"));
+    CHECK_THAT(names(), ContainsSubstring("\"ERPL_REV\""));
+    db.Execute("DROP VIEW erpl_rev_server");
+    erpl_rev::dbc::WriteServerView(db, "ERPL_REV_QA", "ERPL_REV_QA");
+    CHECK_THAT(names(), ContainsSubstring("ERPL_REV_QA"));
+}
+
+TEST_CASE("destination: the owner is read without writing, also from the log", "[cli][destination]") {
+    TempHome home;
+    const auto file = (home.path() / "d.duckdb").string();
+    CHECK(erpl_rev::dbc::DatabaseOwner(file).empty());
+    CHECK_FALSE(std::filesystem::exists(file));
+    {
+        erpl_rev::DuckDbBridge db(file);
+        // As a server leaves it when it is killed: the change is only in the log.
+        db.Execute("PRAGMA disable_checkpoint_on_shutdown");
+        erpl_rev::dbc::WriteServerView(db, "ERPL_REV_QA", "ERPL_REV_QA");
+    }
+    const auto size = std::filesystem::file_size(file + ".wal");
+    CHECK(size > 0);
+    CHECK(erpl_rev::dbc::DatabaseOwner(file) == "ERPL_REV_QA");
+    CHECK(std::filesystem::file_size(file + ".wal") == size);
+}
+
+TEST_CASE("destination: each server has its own default file", "[cli][destination]") {
+    CHECK(DefaultDbPath("ERPL_REV") == "erpl-rev.duckdb");
+    CHECK(DefaultDbPath("ERPL_REV_QA") == "erpl-rev-ERPL_REV_QA.duckdb");
+    EnvGuard env;
+    env.Unset("ERPL_REV_DB_PATH");
+    TempHome home;
+    CHECK(erpl_rev::dbc::Detect("", "", "", "ERPL_REV_QA").db_path ==
+          "erpl-rev-ERPL_REV_QA.duckdb");
+}
+
+TEST_CASE("destination: a printed follow-up command names the server", "[cli][destination]") {
+    erpl_rev::cmd::Options o;
+    // ERPL_REV too: the shell that gets the command may name another server.
+    CHECK(erpl_rev::cmd::SqlCommand(o) == "erpl-rev sql --destination ERPL_REV");
+    o.destination = "ERPL_REV";
+    CHECK(erpl_rev::cmd::SqlCommand(o) == "erpl-rev sql --destination ERPL_REV");
+    o.destination = "ERPL_REV_QA";
+    CHECK(erpl_rev::cmd::SqlCommand(o) == "erpl-rev sql --destination ERPL_REV_QA");
+    // No command in the source writes `erpl-rev sql "SELECT` by itself.
+    std::ifstream in(std::string(ERPL_REV_SOURCE_DIR) + "/src/cmd_sync.cpp");
+    const std::string source{std::istreambuf_iterator<char>(in), {}};
+    REQUIRE_FALSE(source.empty());
+    CHECK(source.find("erpl-rev sql \\\"SELECT") == std::string::npos);
 }

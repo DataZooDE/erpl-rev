@@ -1,4 +1,5 @@
 #include "drift.hpp"
+#include "sql_name.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -59,11 +60,16 @@ DiffResult Diff(const Schema &ddic, const Schema &target) {
     return d;
 }
 
+std::string AddColumnSql(const std::string &target, const Field &f) {
+    return "ALTER TABLE " + target + " ADD COLUMN " + sqlname::QuoteIdent(f.name) + " " +
+           DuckType(f);
+}
+
 std::vector<std::string> AlterPlan(const DiffResult &d, const std::string &target) {
     if (d.blocked) return {};
     std::vector<std::string> out;
     for (const auto &f : d.added)
-        out.push_back("ALTER TABLE " + target + " ADD COLUMN " + f.name + " " + DuckType(f));
+        out.push_back(AddColumnSql(target, f));
     return out;
 }
 

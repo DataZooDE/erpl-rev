@@ -1,6 +1,6 @@
 @AbapCatalog.viewEnhancementCategory: [#NONE]
 @AccessControl.authorizationCheck: #NOT_REQUIRED
-@EndUserText.label: 'ERPL APE volume source (extraction-enabled, no capture)'
+@EndUserText.label: 'ERPL APE volume source (no capture)'
 @Analytics.dataExtraction.enabled: true
 define view entity ZERPL_APE_VOL
   as select from zerpl_ape_v

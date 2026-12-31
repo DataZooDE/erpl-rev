@@ -7,8 +7,13 @@
 #include <filesystem>
 
 #ifdef _WIN32
-#define ERPL_POPEN  _popen
-#define ERPL_PCLOSE _pclose
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #else
 #include <sys/wait.h>   // WIFEXITED / WEXITSTATUS on the pclose status
 #define ERPL_POPEN  popen
@@ -18,29 +23,49 @@
 namespace erpl_rev::adt {
 namespace {
 
-// Quote one argv element for the shell. popen goes through a shell, so anything
-// user-supplied -- a password, a host, an object name -- has to be quoted or a
-// stray space or semicolon becomes command injection.
+// Quote one argv element for the platform launcher.
+//
+// On Windows we call CreateProcessA directly (bypassing cmd.exe), so we use
+// exact CommandLineToArgvW / MSVCRT quoting: `%` is literal and never expanded,
+// while spaces, tabs, quotes and trailing backslashes are escaped precisely.
+// On POSIX popen goes through /bin/sh, so single quotes protect everything
+// except a single quote itself.
 std::string Quote(const std::string &s) {
 #ifdef _WIN32
-    // cmd.exe: wrap in double quotes and double any embedded ones.
-    //
-    // This is NOT fully general, and pretending otherwise would be the bug:
-    // cmd.exe still expands %VAR% inside double quotes, and there is no escape
-    // for `%` on the command line (the `%%` form only works in batch files). A
-    // value containing `%` would therefore be silently rewritten into something
-    // else. Nothing erpl-rev passes here legitimately contains one -- hosts,
-    // clients, packages, ABAP object names and temp paths -- so the honest
-    // handling is to refuse rather than to mangle. (The password never reaches
-    // argv at all; it goes through the environment.)
     for (char ch : s) {
-        if (ch == '%' || ch == '\n' || ch == '\r') return std::string();
+        if (ch == '\n' || ch == '\r') return std::string();
     }
+    if (s.empty()) return "\"\"";
+    bool needs_quotes = false;
+    for (char ch : s) {
+        if (ch == ' ' || ch == '\t' || ch == '"') {
+            needs_quotes = true;
+            break;
+        }
+    }
+    if (!needs_quotes) return s;
+
     std::string out = "\"";
-    for (char ch : s) { if (ch == '"') out += '"'; out += ch; }
-    return out + "\"";
+    size_t backslashes = 0;
+    for (char ch : s) {
+        if (ch == '\\') {
+            backslashes++;
+        } else if (ch == '"') {
+            out.append(backslashes * 2 + 1, '\\');
+            out += '"';
+            backslashes = 0;
+        } else {
+            if (backslashes > 0) {
+                out.append(backslashes, '\\');
+                backslashes = 0;
+            }
+            out += ch;
+        }
+    }
+    if (backslashes > 0) out.append(backslashes * 2, '\\');
+    out += '"';
+    return out;
 #else
-    // POSIX: single quotes protect everything except a single quote itself.
     std::string out = "'";
     for (char ch : s) {
         if (ch == '\'') out += "'\\''";
@@ -57,7 +82,7 @@ std::string Join(const std::vector<std::string> &argv, bool &ok) {
     ok = true;
     for (size_t i = 0; i < argv.size(); i++) {
         const std::string q = Quote(argv[i]);
-        if (q.empty()) { ok = false; return std::string(); }
+        if (q.empty() && !argv[i].empty()) { ok = false; return std::string(); }
         if (i) cmd += ' ';
         cmd += q;
     }
@@ -68,13 +93,16 @@ std::string Join(const std::vector<std::string> &argv, bool &ok) {
 
 Result RunCapture(const std::vector<std::string> &argv) {
     Result r;
+    if (argv.empty()) {
+        r.spawn_failed = true;
+        return r;
+    }
     // An explicit path that does not exist is a missing tool, on every
     // platform. Without this the verdict depends on the shell: POSIX sh exits
-    // 127 ("command not found", detected below) but Windows cmd.exe exits 1
-    // with "cannot find the path specified", which looks exactly like a tool
-    // that ran and failed. Bare names ("erpl-adt", "uvx") still go through
-    // PATH lookup in the shell.
-    if (!argv.empty() && argv[0].find_first_of("/\\") != std::string::npos) {
+    // 127 ("command not found", detected below) but Windows CreateProcess fails
+    // with ERROR_FILE_NOT_FOUND. Bare names ("erpl-adt", "uvx") still go
+    // through PATH lookup.
+    if (argv[0].find_first_of("/\\") != std::string::npos) {
         std::error_code ec;
         if (!std::filesystem::exists(argv[0], ec) || ec) {
             r.spawn_failed = true;
@@ -83,16 +111,80 @@ Result RunCapture(const std::vector<std::string> &argv) {
             return r;
         }
     }
-    // 2>&1: erpl-adt writes diagnostics to stderr, and a caller trying to work
-    // out why a step failed needs them interleaved with the rest.
     bool quotable = false;
     const std::string joined = Join(argv, quotable);
     if (!quotable) {
         r.spawn_failed = true;
         r.output = "erpl-rev: an argument contains a character that cannot be quoted "
-                   "safely for this shell (on Windows: '%', newline). Refusing to run.";
+                   "safely (newline/CR). Refusing to run.";
         return r;
     }
+#ifdef _WIN32
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    HANDLE read_pipe = nullptr;
+    HANDLE write_pipe = nullptr;
+    if (!CreatePipe(&read_pipe, &write_pipe, &sa, 0)) {
+        r.spawn_failed = true;
+        r.output = "erpl-rev: CreatePipe failed (Win32 error " +
+                   std::to_string(GetLastError()) + ")";
+        return r;
+    }
+    SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
+
+    HANDLE nul_in = CreateFileA("NUL", GENERIC_READ,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = (nul_in != INVALID_HANDLE_VALUE) ? nul_in : nullptr;
+    si.hStdOutput = write_pipe;
+    si.hStdError = write_pipe;
+
+    PROCESS_INFORMATION pi{};
+    std::vector<char> mutable_cmd(joined.begin(), joined.end());
+    mutable_cmd.push_back('\0');
+
+    const BOOL started = CreateProcessA(
+        nullptr, mutable_cmd.data(), nullptr, nullptr, TRUE,
+        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    const DWORD start_err = started ? 0 : GetLastError();
+
+    // Close the parent's copies of child handles immediately so ReadFile sees
+    // EOF as soon as the child exits.
+    CloseHandle(write_pipe);
+    if (nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
+
+    if (!started) {
+        CloseHandle(read_pipe);
+        r.spawn_failed = true;
+        r.output = "erpl-rev: failed to start '" + argv[0] +
+                   "' (Win32 error " + std::to_string(start_err) + ")";
+        return r;
+    }
+
+    std::array<char, 4096> buf{};
+    DWORD nread = 0;
+    while (ReadFile(read_pipe, buf.data(), static_cast<DWORD>(buf.size()),
+                    &nread, nullptr) && nread > 0) {
+        r.output.append(buf.data(), nread);
+    }
+    CloseHandle(read_pipe);
+
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD exit_code = static_cast<DWORD>(-1);
+    GetExitCodeProcess(pi.hProcess, &exit_code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    r.exit_code = static_cast<int>(exit_code);
+    return r;
+#else
+    // 2>&1: erpl-adt writes diagnostics to stderr, and a caller trying to work
+    // out why a step failed needs them interleaved with the rest.
     const std::string cmd = joined + " 2>&1";
     FILE *p = ERPL_POPEN(cmd.c_str(), "r");
     if (!p) {
@@ -102,15 +194,12 @@ Result RunCapture(const std::vector<std::string> &argv) {
     std::array<char, 4096> buf{};
     while (std::fgets(buf.data(), static_cast<int>(buf.size()), p)) r.output += buf.data();
     const int rc = ERPL_PCLOSE(p);
-#ifdef _WIN32
-    r.exit_code = rc;
-#else
     r.exit_code = (rc == -1) ? -1 : (WIFEXITED(rc) ? WEXITSTATUS(rc) : -1);
-#endif
     // 127 is the shell's "command not found": the tool is absent rather than
     // failing, which callers report very differently.
     if (r.exit_code == 127) r.spawn_failed = true;
     return r;
+#endif
 }
 
 // How to invoke erpl-adt on this machine.

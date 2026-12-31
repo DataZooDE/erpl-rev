@@ -5,6 +5,7 @@
 #include <fstream>
 
 #include "abap_codegen.hpp"
+#include "cli_common.hpp"
 
 namespace erpl_rev::abapgen {
 
@@ -20,7 +21,7 @@ ENDCLASS.
 
 CLASS $ERPL_CLASS$ IMPLEMENTATION.
   METHOD if_oo_adt_classrun~main.
-    CONSTANTS lc_n TYPE string VALUE $ERPL_NONCE$.
+    CONSTANTS lc_n TYPE string VALUE $ERPL_NONCE$.$ERPL_SERVER$
     DATA lv_jc TYPE tbtcjob-jobcount.
     " jobname is btcjob (CHAR 32), not a string. Passing an inline-declared
     " string here dumps inside JOB_OPEN rather than returning a subrc, which
@@ -62,7 +63,7 @@ CLASS $ERPL_CLASS$ IMPLEMENTATION.
       WITH r_kp     = $ERPL_KIND_P$
       WITH r_kt     = $ERPL_KIND_T$
       WITH p_dest   = $ERPL_DEST$
-      WITH p_part   = $ERPL_PARTBY$
+      WITH p_part   = $ERPL_PARTBY$$ERPL_RFCD$
       VIA JOB lv_jn NUMBER lv_jc AND RETURN.
 
     CALL FUNCTION 'JOB_CLOSE'
@@ -90,7 +91,7 @@ ENDCLASS.
 
 CLASS $ERPL_CLASS$ IMPLEMENTATION.
   METHOD if_oo_adt_classrun~main.
-    CONSTANTS lc_n TYPE string VALUE $ERPL_NONCE$.
+    CONSTANTS lc_n TYPE string VALUE $ERPL_NONCE$.$ERPL_SERVER$
 
     " Registering through the ABAP API rather than writing the DuckDB table
     " from the CLI keeps one writer and reuses the granularity gate that
@@ -116,7 +117,7 @@ ENDCLASS.
 
 CLASS $ERPL_CLASS$ IMPLEMENTATION.
   METHOD if_oo_adt_classrun~main.
-    CONSTANTS lc_n TYPE string VALUE $ERPL_NONCE$.
+    CONSTANTS lc_n TYPE string VALUE $ERPL_NONCE$.$ERPL_SERVER$
     DATA lt TYPE zcl_erpl_rev_delta=>tt_run.
 
     IF $ERPL_ONE_TARGET$ IS INITIAL.
@@ -147,7 +148,7 @@ ENDCLASS.
 
 CLASS $ERPL_CLASS$ IMPLEMENTATION.
   METHOD if_oo_adt_classrun~main.
-    CONSTANTS lc_n TYPE string VALUE $ERPL_NONCE$.
+    CONSTANTS lc_n TYPE string VALUE $ERPL_NONCE$.$ERPL_SERVER$
     DATA lv_jc TYPE tbtcjob-jobcount.
     DATA lv_jn TYPE btcjob.
     lv_jn = |ERPLCLI_{ sy-uzeit }|.
@@ -168,7 +169,7 @@ CLASS $ERPL_CLASS$ IMPLEMENTATION.
     SUBMIT z_erpl_rev_delta
       WITH p_sched = $ERPL_SCHED$
       WITH p_unsch = $ERPL_UNSCHED$
-      WITH p_min   = $ERPL_MINUTES$
+      WITH p_min   = $ERPL_MINUTES$$ERPL_RFCD$
       VIA JOB lv_jn NUMBER lv_jc AND RETURN.
 
     CALL FUNCTION 'JOB_CLOSE'
@@ -195,8 +196,48 @@ CLASS $ERPL_CLASS$ IMPLEMENTATION.
     CONSTANTS lc_n TYPE string VALUE $ERPL_NONCE$.
     DATA lv_n TYPE i.
     SELECT COUNT(*) INTO lv_n FROM tbtco
-      WHERE jobname = 'ERPL_REV_DELTA' AND status IN ('S','R','Y','P').
+      WHERE jobname = '$ERPL_JOB$' AND status IN ('S','R','Y','P').
     out->write( |ERPL-CLI/{ lc_n } jobs={ lv_n }| ).
+  ENDMETHOD.
+ENDCLASS.
+)ABAP";
+
+constexpr const char *kDestination = R"ABAP(
+CLASS $ERPL_CLASS$ DEFINITION PUBLIC FINAL CREATE PUBLIC.
+  PUBLIC SECTION.
+    INTERFACES if_oo_adt_classrun.
+ENDCLASS.
+
+CLASS $ERPL_CLASS$ IMPLEMENTATION.
+  METHOD if_oo_adt_classrun~main.
+    CALL FUNCTION 'RFC_MODIFY_TCPIP_DESTINATION'
+      EXPORTING destination = $ERPL_DEST$ action = 'D' EXCEPTIONS OTHERS = 0.
+    CALL FUNCTION 'RFC_MODIFY_TCPIP_DESTINATION'
+      EXPORTING destination = $ERPL_DEST$ action = 'I'
+                program = $ERPL_PROGRAM$ gwservice = $ERPL_GWSERV$ method = 'R'
+      EXCEPTIONS OTHERS = 9.
+    " The row is written by an update task: without COMMIT it is rolled back.
+    COMMIT WORK AND WAIT.
+    SELECT SINGLE rfcoptions FROM rfcdes WHERE rfcdest = $ERPL_DEST$ INTO @DATA(o).
+    out->write( |setup subrc={ sy-subrc } opts=[{ o }]| ).
+  ENDMETHOD.
+ENDCLASS.
+)ABAP";
+
+constexpr const char *kQueueDriver = R"ABAP(
+CLASS $ERPL_CLASS$ DEFINITION PUBLIC FINAL CREATE PUBLIC.
+  PUBLIC SECTION.
+    INTERFACES if_oo_adt_classrun.
+ENDCLASS.
+
+CLASS $ERPL_CLASS$ IMPLEMENTATION.
+  METHOD if_oo_adt_classrun~main.$ERPL_SERVER$
+    DATA(lt) = zcl_erpl_rev_clidrv=>drain( ).
+    out->write( |ERPL-DRV count={ lines( lt ) }| ).
+    LOOP AT lt INTO DATA(ls).
+      out->write( |ERPL-DRV id={ ls-cmd_id };verb={ ls-verb };status={ ls-status }| &&
+                  |;result={ ls-result };error={ ls-error }| ).
+    ENDLOOP.
   ENDMETHOD.
 ENDCLASS.
 )ABAP";
@@ -210,6 +251,29 @@ void CheckClassName(const std::string &n) {
         if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_'))
             throw std::logic_error("abapgen: bad generated class name " + n);
 }
+
+bool Other(const std::string &destination) {
+    return !destination.empty() && destination != cli::kDefaultDestination;
+}
+
+// "choose the server, or stop". `report` is how this class says it failed.
+std::string ServerBlock(const std::string &destination, const std::string &report) {
+    if (!Other(destination)) return {};
+    return "\n    DATA(lv_nodest) = zcl_erpl_rev_util=>use_destination( " +
+           Backtick(destination, "--destination") + " ).\n"
+           "    IF lv_nodest IS NOT INITIAL.\n" + report +
+           "      RETURN.\n"
+           "    ENDIF.";
+}
+
+std::string RfcdLine(const std::string &destination, const std::string &name) {
+    if (!Other(destination)) return {};
+    return "\n      WITH " + name + " = " + Backtick(destination, "--destination");
+}
+
+const char *const kErrorLines =
+    "      out->write( |ERPL-CLI/{ lc_n } status=error| ).\n"
+    "      out->write( |ERPL-CLI/{ lc_n } error={ lv_nodest }| ).\n";
 
 } // namespace
 
@@ -237,7 +301,9 @@ std::string RenderReplicate(const ReplicateParams &p, const std::string &nonce) 
      .Set("KIND_P", Bool(p.target_kind == "parquet"))
      .Set("KIND_T", Bool(p.target_kind == "table"))
      .Set("DEST", Backtick(p.dest, "--dest"))
-     .Set("PARTBY", Backtick(p.partition_by, "--partition-by"));
+     .Set("PARTBY", Backtick(p.partition_by, "--partition-by"))
+     .Set("RFCD", RfcdLine(p.destination, "p_rfcd  "))
+     .Set("SERVER", ServerBlock(p.destination, kErrorLines));
     return t.Render();
 }
 
@@ -276,7 +342,8 @@ std::vector<RegisterField> RegisterFields(const SyncState &s) {
     };
 }
 
-std::string RenderSyncRegister(const SyncState &s, const std::string &nonce) {
+std::string RenderSyncRegister(const SyncState &s, const std::string &nonce,
+                               const std::string &destination) {
     const std::string cls = "ZCL_ERPL_REV_CLI_C" + nonce;
     CheckClassName(cls);
     Template t(kRegister);
@@ -287,34 +354,66 @@ std::string RenderSyncRegister(const SyncState &s, const std::string &nonce) {
         body += "= " + f.abap + "\n";
     }
     if (!body.empty()) body.pop_back();
-    t.Set("CLASS", cls).Set("NONCE", Backtick(nonce, "nonce")).Set("REGFIELDS", body);
+    t.Set("CLASS", cls).Set("NONCE", Backtick(nonce, "nonce")).Set("REGFIELDS", body)
+     .Set("SERVER", ServerBlock(destination, kErrorLines));
     return t.Render();
 }
 
-std::string RenderSyncRun(const std::string &target, const std::string &nonce) {
+std::string RenderSyncRun(const std::string &target, const std::string &nonce,
+                          const std::string &destination) {
     const std::string cls = "ZCL_ERPL_REV_CLI_S" + nonce;
     CheckClassName(cls);
     Template t(kSyncRun);
     t.Set("CLASS", cls).Set("NONCE", Backtick(nonce, "nonce"))
-     .Set("ONE_TARGET", Backtick(target, "<target>"));
+     .Set("ONE_TARGET", Backtick(target, "<target>"))
+     // As a failed run line, so that it cannot read as "nothing was due".
+     .Set("SERVER", ServerBlock(destination,
+          "      out->write( |ERPL-CLI/{ lc_n } run=;error={ lv_nodest }| ).\n"));
     return t.Render();
 }
 
-std::string RenderJobCheck(const std::string &nonce) {
+std::string RenderJobCheck(const std::string &nonce, const std::string &destination) {
     const std::string cls = "ZCL_ERPL_REV_CLI_Q" + nonce;
     CheckClassName(cls);
     Template t(kJobCheck);
-    t.Set("CLASS", cls).Set("NONCE", Backtick(nonce, "nonce"));
+    t.Set("CLASS", cls).Set("NONCE", Backtick(nonce, "nonce"))
+     .Set("JOB", TemplateBody(cli::JobName(destination, "DELTA"), "--destination"));
     return t.Render();
 }
 
-std::string RenderSchedule(long long minutes, bool remove, const std::string &nonce) {
+std::string RenderSchedule(long long minutes, bool remove, const std::string &nonce,
+                           const std::string &destination) {
     const std::string cls = "ZCL_ERPL_REV_CLI_J" + nonce;
     CheckClassName(cls);
     Template t(kSchedule);
     t.Set("CLASS", cls).Set("NONCE", Backtick(nonce, "nonce"))
      .Set("MINUTES", Int(minutes))
-     .Set("SCHED", Bool(!remove)).Set("UNSCHED", Bool(remove));
+     .Set("SCHED", Bool(!remove)).Set("UNSCHED", Bool(remove))
+     .Set("RFCD", RfcdLine(destination, "p_rfcd "))
+     .Set("SERVER", ServerBlock(destination,
+          "      out->write( |ERPL-CLI/{ lc_n } msg=ERROR: { lv_nodest }| ).\n"));
+    return t.Render();
+}
+
+std::string RenderDestination(const std::string &destination, const std::string &program_id,
+                              const std::string &gwservice, const std::string &nonce) {
+    const std::string cls = "ZCL_ERPL_REV_CLI_E" + nonce;
+    CheckClassName(cls);
+    Template t(kDestination);
+    // '...' literals: the parameters of the module are of type C.
+    t.Set("CLASS", cls).Set("DEST", Apostrophe(destination, "--destination"))
+     .Set("PROGRAM", Apostrophe(program_id, "--program-id"))
+     .Set("GWSERV", Apostrophe(gwservice, "--gwserv"));
+    return t.Render();
+}
+
+std::string RenderQueueDriver(const std::string &destination, const std::string &nonce) {
+    const std::string cls = "ZCL_ERPL_REV_CLI_D" + nonce;
+    CheckClassName(cls);
+    Template t(kQueueDriver);
+    t.Set("CLASS", cls).Set("SERVER", ServerBlock(destination,
+          "      out->write( |ERPL-DRV count=0| ).\n"
+          "      out->write( |ERPL-DRV error={ lv_nodest }| ).\n"));
     return t.Render();
 }
 
@@ -343,6 +442,12 @@ std::string TempClassrun::DeleteHint() const {
            " object delete /sap/bc/adt/oo/classes/" + Lower(name_);
 }
 
+std::string ActivationHint(const std::string &source) {
+    if (source.find("=>use_destination(") == std::string::npos) return {};
+    return "The ABAP objects in SAP may be older and know only ERPL_REV. Upgrade them first "
+           "(erpl-rev setup). ";
+}
+
 std::string TempClassrun::Deploy(const std::string &source) {
     auto r = adt::CreateObject(conn_, "CLAS/OC", name_, "$TMP",
                                "erpl-rev CLI (temporary)");
@@ -367,8 +472,11 @@ std::string TempClassrun::Deploy(const std::string &source) {
     auto w = adt::WriteSource(conn_, name_, file.string());
     std::filesystem::remove(file, ec);
     if (!adt::ActivationSucceeded(w)) {
-        return "the generated ABAP did not activate. Run the same command with "
-               "--print-abap to see it.\n" + w.output.substr(0, 800);
+        // What SAP said comes first: a caller may show the beginning only.
+        const std::string &said = r.ok() ? w.output : r.output;
+        return said.substr(0, 800) + "\n" + ActivationHint(source) +
+               "the generated ABAP did not activate. Run the same command with "
+               "--print-abap to see it.";
     }
     return {};
 }

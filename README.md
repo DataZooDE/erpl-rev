@@ -33,6 +33,8 @@ makes DuckDB call *into* SAP, **erpl-rev has SAP call out into DuckDB.**
   hand the result back to ABAP — cross-system queries SAP can't do alone.
 - **Query live, over the network.** With `--quack`, remote DuckDB clients
   (notebooks, BI tools) query the same in-process data directly — no export step.
+  DuckDB 2.0.x clients cannot connect to the embedded 1.5.5 quack; see
+  [`docs/server.md`](docs/server.md#the-quack-listener-and-its-token) for the Parquet route.
 - **Big results, fixed memory.** A streamed `OPEN`/`FETCH`/`CLOSE` cursor decodes
   results page-by-page, so result size isn't bounded by ABAP memory.
 
@@ -102,9 +104,9 @@ by batch size, and loads are restartable and idempotent
 **Security & authorizations.** Only `Z*` objects (no core mod), reached via a
 type-T destination locked down with a gateway `reginfo` allow-list and (off-box)
 SNC. FM calls run as a comm user scoped to `S_RFC` for function group `ZERPL_REV`
-only; the reports run under the end user's auth (CDS DCL is enforced, raw-table
-`SELECT` is **not** implicitly `S_TABU`-checked — gate program execution; the
-native/ADBC BW path reads cross-client). Full guide: [`docs/security.md`](docs/security.md).
+only; loads run under the user's own rights (`S_TABU_NAM` / `S_TABU_DIS` is checked
+before each read, CDS DCL is enforced; the native/ADBC BW path reads cross-client
+and needs `S_TABU_SQL`). Full guide: [`docs/security.md`](docs/security.md).
 
 ---
 
@@ -179,7 +181,11 @@ server is not running, or if the gateway has not been told to accept the
 registration.
 ```
 
-**That is not a failure.** It also writes `erpl-rev-basis-handout.md`. Give that to
+**That is not a failure.** After an upgrade of erpl-rev, run `erpl-rev setup`
+again: it writes the ABAP objects that changed. (2026.12.27 and 2026.12.28 do not
+notice them, see [`upgrading.md`](docs/upgrading.md).)
+
+It also writes `erpl-rev-basis-handout.md`. Give that to
 Basis — it contains the least-privilege `reginfo` line already filled in.
 
 > **If the server will run on a different machine from the one you just typed on,
@@ -230,6 +236,9 @@ gateway is somewhere else.
 On a throwaway trial with `gw/acl_mode = 0` there is no ACL to satisfy and the two
 halves can happen in either order — see the [A4H appendix](docs/enable-rfc-registration.md).
 
+One SAP system can serve several erpl-rev servers, each with its own database:
+see [a second server](docs/server.md#a-second-server-at-the-same-sap-system).
+
 ### 4. Get your first table out
 
 ```bash
@@ -269,7 +278,7 @@ it, `erpl-rev top` and [`docs/operations.md`](docs/operations.md).
 
 | | | |
 |---|---|---|
-| **PyPI** | `uvx erpl-rev` / `pip install erpl-rev` | wheels for Linux x86-64, macOS arm64, Windows x64 |
+| **PyPI** | `uvx erpl-rev` / `pip install erpl-rev` | wheels for Linux x86-64 (glibc 2.39 or newer), macOS arm64, Windows x64 |
 | **Bundle** | a single file per OS, from [Releases](https://github.com/DataZooDE/erpl-rev/releases) | verify with `SHA256SUMS.txt` |
 | **Docker** | `ghcr.io/datazoode/erpl-rev:latest` | see [`docs/docker.md`](docs/docker.md) |
 

@@ -121,6 +121,43 @@ void ResolveConn(ConnOptions &o, const ConfigMap &cfg, bool allow_prompt);
 adt::Conn ToAdtConn(const ConnOptions &o);
 
 // ---------------------------------------------------------------------------
+// The destination: the one name of a server. More than one server can work at
+// one SAP system, each with its own name and its own database.
+// ---------------------------------------------------------------------------
+
+constexpr const char *kDefaultDestination = "ERPL_REV";
+
+// Turns `name` into capital letters. "" when it is allowed, else why not.
+std::string CheckDestination(std::string &name);
+std::string CheckProgramId(const std::string &program_id, const std::string &destination);
+
+// What a command works with: the name asked for (flag or environment), else
+// what the server says, else ERPL_REV. `why` is set when the two differ.
+std::string ResolveDestination(const std::string &asked, const std::string &server,
+                               const std::string &where, std::string &why);
+
+// A program id given at the same or a higher level than the destination wins;
+// otherwise the program id is the destination.
+std::string ResolveProgramId(const std::string &flag_pid, const std::string &flag_dest,
+                             const std::string &env_pid, const std::string &env_dest,
+                             const std::string &cfg_pid);
+
+// The database file of a server that is not given one, so that two servers in
+// one folder do not take the same: erpl-rev.duckdb, erpl-rev-ERPL_REV_QA.duckdb.
+std::string DefaultDbPath(const std::string &destination);
+
+// The background job of this server: ERPL_REV_DELTA, ERPL_REV_QA_DAEMON, ...
+std::string JobName(const std::string &destination, const std::string &what);
+
+// Eight random hex characters, new with each start of a server.
+std::string NewServerId();
+
+// The answer to STFC_CONNECTION, at most 255 characters. SAP asks once more than
+// `registrations` to find a second server under the same name.
+std::string PingAnswer(const std::string &request, const std::string &id, int registrations,
+                       const std::string &destination);
+
+// ---------------------------------------------------------------------------
 // Server state file -- how a CLI process finds the running server.
 //
 // This exists because of one awkward fact: when quack generates its own token,
@@ -139,19 +176,26 @@ struct ServerState {
     std::string version;
     std::string started_at;     // ISO-8601 UTC
     long pid = 0;
+    std::string destination = kDefaultDestination;
 };
 
+// One file per destination: server.json for ERPL_REV, else server-<name>.json.
 // $XDG_RUNTIME_DIR/erpl-rev/server.json, else $XDG_STATE_HOME, else
 // ~/.local/state; %LOCALAPPDATA%\erpl-rev\server.json on Windows.
-std::filesystem::path ServerStatePath();
+std::filesystem::path ServerStatePath(const std::string &destination = kDefaultDestination);
 
 bool WriteServerState(const ServerState &s);
 
 // False when the file is absent, unparseable, or names a pid that is no longer
 // alive -- in the last case the stale file is removed first.
-bool ReadServerState(ServerState &out);
+bool ReadServerState(ServerState &out, const std::string &destination = kDefaultDestination);
 
-void RemoveServerState();
+// The running server a command means. With a name, that one. Without: ERPL_REV
+// and no other. `why` is set when it does not run but other servers do.
+bool FindServerState(const std::string &destination, ServerState &out, std::string &why);
+
+// Removes the file only if this process wrote it, or nobody alive did.
+void RemoveServerState(const std::string &destination = kDefaultDestination);
 
 // Is this pid a live process owned by us?
 bool ProcessAlive(long pid);

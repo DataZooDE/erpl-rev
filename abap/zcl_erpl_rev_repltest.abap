@@ -17,7 +17,7 @@ CLASS zcl_erpl_rev_repltest IMPLEMENTATION.
 
     " describe SFLIGHT: must map typed columns (DATE / DECIMAL), not all VARCHAR.
     DATA(d) = zcl_erpl_rev_util=>describe_table( iv_tab = 'SFLIGHT' iv_target = 'sflight_rt' ).
-    ok( cond = xsdbool( d-ddl CS 'FLDATE DATE' ) what = 'sflight_fldate_date' detail = d-ddl ).
+    ok( cond = xsdbool( d-ddl CS '"FLDATE" DATE' ) what = 'sflight_fldate_date' detail = d-ddl ).
     ok( cond = xsdbool( d-ddl CS 'DECIMAL' )     what = 'sflight_has_decimal' detail = d-ddl ).
     ok( cond = xsdbool( d-keys CS 'CARRID' AND d-keys CS 'CONNID' AND d-keys CS 'FLDATE' )
         what = 'sflight_keys' detail = d-keys ).
@@ -39,6 +39,19 @@ CLASS zcl_erpl_rev_repltest IMPLEMENTATION.
     DATA(s) = zcl_erpl_rev_util=>query(
       `SELECT typeof(fldate) AS t_date FROM sflight_rt LIMIT 1` ).
     ok( cond = xsdbool( s-rows CS '"t_date":"DATE"' ) what = 'fldate_is_date' detail = s-rows ).
+
+    " T006 has a column named PRIMARY, a word of SQL.
+    DATA(ru) = zcl_erpl_rev_util=>replicate(
+                 iv_tab = 'T006' iv_target = 't006_rt' iv_init = 'SET threads TO 1;' ).
+    ok( cond = xsdbool( ru-error IS INITIAL ) what = 't006_noerr' detail = ru-error ).
+    SELECT COUNT(*) FROM t006 INTO @DATA(lv_units).
+    DATA(u) = zcl_erpl_rev_util=>query( `SELECT count("primary") AS c FROM t006_rt` ).
+    ok( cond = xsdbool( u-error IS INITIAL AND u-rows CS |"c":{ lv_units }| )
+        what = 't006_count' detail = |sap={ lv_units } err={ u-error } got={ u-rows }| ).
+    DATA(k) = zcl_erpl_rev_util=>query(
+      `SELECT count(*) AS c FROM duckdb_constraints() ` &&
+      `WHERE table_name = 't006_rt' AND constraint_type = 'PRIMARY KEY'` ).
+    ok( cond = xsdbool( k-rows CS '"c":1' ) what = 't006_primary_key' detail = k-rows ).
 
     out->write( |REPL RESULT pass={ mv_pass } fail={ mv_fail }| ).
   ENDMETHOD.

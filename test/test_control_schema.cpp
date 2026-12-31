@@ -54,7 +54,7 @@ std::string Scalar(duckdb::Connection &con, const std::string &sql) {
     auto r = con.Query(sql);
     REQUIRE_FALSE(r->HasError());
     if (r->RowCount() == 0) return "";
-    return r->GetValue(0, 0).IsNull() ? "" : r->GetValue(0, 0).ToString();
+    return r->Collection().GetRows().GetValue(0, 0).IsNull() ? "" : r->Collection().GetRows().GetValue(0, 0).ToString();
 }
 
 bool HasColumn(duckdb::Connection &con, const std::string &table, const std::string &col) {
@@ -203,7 +203,7 @@ TEST_CASE("control_schema: a fresh file gets the same shape as a migrated one", 
     REQUIRE_FALSE(b->HasError());
     REQUIRE(a->RowCount() == b->RowCount());
     for (size_t i = 0; i < a->RowCount(); ++i)
-        CHECK(a->GetValue(0, i).ToString() == b->GetValue(0, i).ToString());
+        CHECK(a->Collection().GetRows().GetValue(0, i).ToString() == b->Collection().GetRows().GetValue(0, i).ToString());
 }
 
 TEST_CASE("migrate: v8 does not re-seed a target that was already seeded",
@@ -239,7 +239,7 @@ TEST_CASE("migrate: v8 does not re-seed a target that was already seeded",
     auto one = [&](const std::string &sql) {
         auto r = con.Query(sql);
         REQUIRE_FALSE(r->HasError());
-        return r->GetValue(0, 0).ToString();
+        return r->Collection().GetRows().GetValue(0, 0).ToString();
     };
     CHECK(one("SELECT one_shot_spent FROM _erpl_rev_delta_state "
               "WHERE target='already_seeded'") == "false");
@@ -299,4 +299,63 @@ TEST_CASE("migrate: v11 adds the APE column subset", "[schema][ape]") {
     REQUIRE_NOTHROW(schema::Migrate(con, "test"));
     CHECK(schema::CurrentVersion(con) == schema::LatestVersion());
     CHECK(schema::LatestVersion() >= 11);
+}
+
+TEST_CASE("migrate: v12 adds the text of the views that were read", "[schema]") {
+    duckdb::DuckDB db(nullptr);
+    duckdb::Connection con(db);
+    schema::Migrate(con, "test");
+    for (const auto *col : {"source", "definition", "fingerprint", "first_used_ts",
+                            "last_used_ts"}) {
+        INFO(col);
+        CHECK(HasColumn(con, "_erpl_rev_source_def", col));
+    }
+    REQUIRE_NOTHROW(schema::Migrate(con, "test"));
+    CHECK(schema::CurrentVersion(con) == schema::LatestVersion());
+    CHECK(schema::LatestVersion() >= 12);
+}
+
+// The statement ABAP sends, taken out of its source: the text between the bars
+// of record_source_def, with the two values put in.
+static std::string RecordSourceDef(const std::string &name, const std::string &text) {
+    std::ifstream in(std::string(ERPL_REV_SOURCE_DIR) + "/abap/zcl_erpl_rev_util.abap");
+    std::string line, sql;
+    bool in_method = false, in_query = false;
+    while (std::getline(in, line)) {
+        if (line.find("METHOD record_source_def.") != std::string::npos) in_method = true;
+        if (!in_method) continue;
+        if (line.find("ENDMETHOD.") != std::string::npos) break;
+        if (line.find("query(") != std::string::npos) in_query = true;
+        const auto a = line.find('|'), b = line.rfind('|');
+        if (in_query && a != b) sql += line.substr(a + 1, b - a - 1);
+    }
+    for (const auto &[hole, value] : {std::pair<std::string, std::string>{"{ lv_name }", name},
+                                      {"{ lv_text }", text}})
+        for (size_t at; (at = sql.find(hole)) != std::string::npos;)
+            sql.replace(at, hole.size(), value);
+    return sql;
+}
+
+TEST_CASE("source definitions: one row for each spell of a text", "[schema]") {
+    duckdb::DuckDB db(nullptr);
+    duckdb::Connection con(db);
+    schema::Migrate(con, "test");
+    // Several lines, comments, semicolons, and quotes doubled as ABAP does.
+    const std::string old_text = "define view v // one;\r\nwhere m = ''A''";
+    const std::string new_text = "define view v // two;\r\nwhere m = ''B''";
+    for (const auto &text : {old_text, old_text, new_text, old_text}) {
+        auto r = con.Query(RecordSourceDef("V", text));
+        INFO((r->HasError() ? r->GetError() : std::string()));
+        REQUIRE_FALSE(r->HasError());
+    }
+    auto q = con.Query("SELECT definition, last_used_ts > first_used_ts FROM "
+                       "_erpl_rev_source_def WHERE source='V' AND fingerprint=md5(definition) "
+                       "ORDER BY first_used_ts");
+    REQUIRE_FALSE(q->HasError());
+    REQUIRE(q->RowCount() == 3);
+    const auto &rows = q->Collection().GetRows();
+    CHECK(rows.GetValue(0, 0).ToString() == "define view v // one;\r\nwhere m = 'A'");
+    CHECK(rows.GetValue(1, 0).ToString() == "true");   // used twice in a row
+    CHECK(rows.GetValue(0, 1).ToString() == "define view v // two;\r\nwhere m = 'B'");
+    CHECK(rows.GetValue(0, 2).ToString() == rows.GetValue(0, 0).ToString());
 }

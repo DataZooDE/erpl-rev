@@ -1,5 +1,7 @@
 #include "sxml_binary.hpp"
 
+#include <cctype>
+
 #include <deque>
 #include <string_view>
 
@@ -260,6 +262,44 @@ std::string StreamEncoder::Finish() {
     return std::move(out_);
 }
 
+namespace {
+
+// The kernel cannot put every column name into an element name: CALL
+// TRANSFORMATION writes '/' as "_-" and any other such character (a leading
+// digit too) as "_--" plus its hex code. A name that begins with XML, in any
+// case, gets a hyphen: X-MLDATA. ABAP names hold no '-', so the way back is
+// unambiguous.
+std::string ColumnName(std::string_view e) {
+    auto hex = [](char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        return -1;
+    };
+    std::string out;
+    if (e.size() >= 4 && e[1] == '-' && std::toupper(static_cast<unsigned char>(e[0])) == 'X' &&
+        std::toupper(static_cast<unsigned char>(e[2])) == 'M' &&
+        std::toupper(static_cast<unsigned char>(e[3])) == 'L') {
+        out = e[0];
+        e.remove_prefix(2);
+    }
+    for (size_t i = 0; i < e.size(); i++) {
+        if (e[i] != '_' || i + 1 >= e.size() || e[i + 1] != '-') {
+            out += e[i];
+        } else if (i + 4 < e.size() && e[i + 2] == '-' && hex(e[i + 3]) >= 0 &&
+                   hex(e[i + 4]) >= 0) {
+            out += static_cast<char>(hex(e[i + 3]) * 16 + hex(e[i + 4]));
+            i += 4;
+        } else {
+            out += '/';
+            i += 1;
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
 void DecodeStreaming(const std::string &bytes,
                      const std::function<void(const std::vector<std::string> &)> &on_columns,
                      const std::function<void(const std::vector<std::string_view> &)> &on_row) {
@@ -392,7 +432,7 @@ void DecodeStreaming(const std::string &bytes,
                 size_t depth = stack.size();
                 if (depth == 5) {                       // column close
                     Elem &e = stack.back();
-                    if (!columns_locked) cur_cols.emplace_back(e.name);
+                    if (!columns_locked) cur_cols.emplace_back(ColumnName(e.name));
                     cur_vals.push_back(e.has_text ? e.text : std::string_view());
                 } else if (depth == 4) {                // item close -> row
                     if (!columns_locked) { on_columns(cur_cols); columns_locked = true; }

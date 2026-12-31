@@ -18,7 +18,7 @@ bool ColumnExists(duckdb::Connection &con, const std::string &table, const std::
     auto r = con.Query("SELECT count(*) FROM duckdb_columns() WHERE lower(table_name)=lower('" +
                        table + "') AND lower(column_name)=lower('" + column + "')");
     if (r->HasError()) return false;
-    return r->RowCount() > 0 && r->GetValue(0, 0).GetValue<int64_t>() > 0;
+    return r->RowCount() > 0 && r->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>() > 0;
 }
 
 }  // namespace
@@ -186,6 +186,16 @@ const std::vector<Migration> &Migrations() {
         "SELECT 1",
     }},
 
+    // v12 -- which definition a CDS view had when it was read. A view can hold
+    // the condition that keeps rows inside SAP, so a run must lead back to the
+    // text it used. One row per spell of a text: written by ABAP before a run.
+    {12, "source definitions: the text of the views that were read", {
+        "CREATE TABLE IF NOT EXISTS _erpl_rev_source_def ("
+        "source VARCHAR, definition VARCHAR, fingerprint VARCHAR, "
+        "first_used_ts TIMESTAMPTZ, last_used_ts TIMESTAMPTZ, "
+        "PRIMARY KEY (source, first_used_ts))",
+    }},
+
     };
     // clang-format on
     return kMigrations;
@@ -197,10 +207,10 @@ int CurrentVersion(duckdb::Connection &con) {
     auto t = con.Query("SELECT count(*) FROM duckdb_tables() "
                        "WHERE table_name='_erpl_rev_schema_version'");
     if (t->HasError() || t->RowCount() == 0) return 0;
-    if (t->GetValue(0, 0).GetValue<int64_t>() == 0) return 0;
+    if (t->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>() == 0) return 0;
     auto v = con.Query("SELECT coalesce(max(version),0) FROM _erpl_rev_schema_version");
     if (v->HasError() || v->RowCount() == 0) return 0;
-    return static_cast<int>(v->GetValue(0, 0).GetValue<int64_t>());
+    return static_cast<int>(v->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>());
 }
 
 namespace {

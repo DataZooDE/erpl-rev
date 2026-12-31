@@ -22,6 +22,7 @@
 #include <cctype>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace erpl_rev {
 namespace sqlname {
@@ -46,6 +47,13 @@ inline std::string QuoteIdent(const std::string &id) {
         r += c;
     }
     r += '"';
+    return r;
+}
+
+// "a","b" or, with a prefix, t."a",t."b".
+inline std::string QuoteList(const std::vector<std::string> &names, const std::string &prefix = "") {
+    std::string r;
+    for (const auto &n : names) r += (r.empty() ? "" : ",") + prefix + QuoteIdent(n);
     return r;
 }
 

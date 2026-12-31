@@ -49,7 +49,8 @@ before treating it as a defect — and if it reproduces there, it is one.
 ### Delta methods
 
 - **Server merge engine** — Catch2 (`test/test_duckdb_bridge.cpp`, run by `make test`):
-  the `MODE=MERGE` I/U/D apply, the snapshot diff, the state table at boot, atomic
+  the `MODE=MERGE` I/U/D apply, the snapshot diff (with its schema widening and change
+  log; concurrent drivers are in `test/test_concurrency.cpp`), the state table at boot, atomic
   rollback, and the composite-key + cast-column upsert.
 - **E2E on A4H** — `ZCL_ERPL_REV_DELTATEST` (run by `make e2e`) proves, against real
   SAP transactions: WATERMARK merge + idempotent re-run, SNAPSHOT physical-delete
@@ -63,6 +64,30 @@ Every cycle (and every full load) is recorded in `_erpl_rev_run_stats` for a
 replication dashboard — see [`control-tables.md`](control-tables.md#what-each-run-records).
 
 See the design study (HLD + ADRs) for the rationale behind each decision.
+
+### Column names
+
+- **Server engine** — Catch2 (`[quoted]`, run by `make test`): columns named like
+  SQL words and slash names through every ingest and apply path.
+- **E2E on A4H** — `ZCL_ERPL_REV_REPLTEST` replicates `T006`, which has a column
+  named `PRIMARY`. ABAP Unit on `ZCL_ERPL_REV_UTIL` checks the DDL text.
+
+### The driver and the rights of its user
+
+- **CLI** — Catch2 (`[driver]`, run by `make test`): the built program against a
+  stand-in for `erpl-adt` that answers as SAP does when it refuses the class.
+- **E2E on A4H** — `scripts/e2e-driver-rights.sh` (run by `make e2e`) creates an SAP
+  user with few rights, checks that the CLI and `doctor` report the refusal and that
+  the command is taken back, then grants exactly the rights of
+  [`security.md`](security.md#6a-two-different-users-two-different-authorisations)
+  and checks that they are enough. With the display right for one table it loads that
+  table, and checks that another one is refused by `replicate`, a condition,
+  `mass run`, `sync run`, `sync validate` and `cdc provision`. It removes the user and
+  its profile.
+- **The names and the statements** — ABAP Unit (`ltcl_rights` of
+  `ZCL_ERPL_REV_UTIL`): which tables a condition names, and that nothing but the
+  statements of the trigger tier reaches the database. Catch2 (`[shapes]`) checks
+  every statement the server generates against the patterns in `ZCL_ERPL_REV_CDC`.
 
 ### The APE path
 

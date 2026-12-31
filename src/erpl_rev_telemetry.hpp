@@ -5,6 +5,38 @@
 #include <memory>
 #include <string>
 
+#ifdef ERPL_REV_EMBEDDED_NO_TELEMETRY
+
+namespace erpl_rev {
+
+// No-op telemetry facade used when erpl-rev is embedded into a host binary that
+// manages its own telemetry (avoids pulling posthog-telemetry/datazoo-banner).
+class ErplRevTelemetry {
+public:
+    void setEnabled(bool) {}
+    bool isEnabled() const { return false; }
+    void setSampling(double) {}
+    void configureProduct(const std::string &, const std::string &) {}
+    void associateDeployment() {}
+    void associateAccount(const std::string &) {}
+    void serverStarted(bool, int) {}
+    void rfcCall(const std::string &, bool, double) {}
+    void error(const std::string &, const std::string &) {}
+    void flush() {}
+
+    static constexpr const char *PRODUCT = "erpl_rev";
+    static constexpr const char *INSTALL_KIND = "server";
+};
+
+inline ErplRevTelemetry &GlobalTelemetry() {
+    static ErplRevTelemetry instance;
+    return instance;
+}
+
+} // namespace erpl_rev
+
+#else
+
 #include "telemetry.hpp"   // duckdb::PostHogTelemetry, PropertyMap, PropertyValue
 
 namespace erpl_rev {
@@ -120,3 +152,5 @@ private:
 ErplRevTelemetry &GlobalTelemetry();
 
 } // namespace erpl_rev
+
+#endif // ERPL_REV_EMBEDDED_NO_TELEMETRY

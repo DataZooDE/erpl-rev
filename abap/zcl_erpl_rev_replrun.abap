@@ -23,6 +23,7 @@ CLASS zcl_erpl_rev_replrun IMPLEMENTATION.
     TRY.
         DATA(lv_where) = |belnr between '0000000001' and '0000000100'|.
         SUBMIT z_erpl_rev_replicate
+          WITH p_rfcd   = zcl_erpl_rev_util=>gv_dest
           WITH p_tab    = 'ZWIDE_BSEG'
           WITH p_target = 'pp_rep'
           WITH p_where  = lv_where

@@ -1,8 +1,14 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "cdc_dialect.hpp"
+#include "duckdb_bridge.hpp"
 
+#include <fstream>
+#include <map>
+#include <regex>
+#include <sstream>
 #include <string>
+#include <utility>
 
 using namespace erpl_rev;
 
@@ -17,6 +23,90 @@ std::string Find(const std::vector<std::string> &v, const std::string &marker) {
     return {};
 }
 }  // namespace
+
+// The driver class runs only statements of these shapes (zcl_erpl_rev_cdc.abap,
+// constants C_SQL_*). Read from there, so a changed dialect fails here and not in SAP.
+static std::map<std::string, std::string> AbapShapes() {
+    std::ifstream f(std::string(ERPL_REV_SOURCE_DIR) + "/abap/zcl_erpl_rev_cdc.abap");
+    std::stringstream ss;
+    ss << f.rdbuf();
+    const std::string src = ss.str();
+    std::map<std::string, std::string> out;
+    const std::regex decl(R"(CONSTANTS (c_sql_[a-z]+) TYPE string VALUE\s+((?:`[^`]*`(?:\s*&\s*)?)+)\.)");
+    for (std::sregex_iterator it(src.begin(), src.end(), decl), end; it != end; ++it) {
+        std::string pat;
+        const std::string lits = (*it)[2];
+        const std::regex lit("`([^`]*)`");
+        for (std::sregex_iterator l(lits.begin(), lits.end(), lit); l != end; ++l) pat += (*l)[1];
+        out[(*it)[1]] = pat;
+    }
+    return out;
+}
+
+static bool Fits(std::string pattern, const std::string &stem, const std::string &sql) {
+    auto all = [&](const std::string &from, const std::string &to) {
+        for (size_t i = 0; (i = pattern.find(from, i)) != std::string::npos; i += to.size())
+            pattern.replace(i, from.size(), to);
+    };
+    all("%N%", stem + "[A-Z0-9_]+");
+    all(")++", ")+");   // std::regex has no possessive repetition
+    return std::regex_match(sql, std::regex(pattern));
+}
+
+TEST_CASE("CDC dialect: the driver class accepts what the server generates, and nothing else",
+          "[cdc][dialect][shapes]") {
+    const auto shape = AbapShapes();
+    REQUIRE(shape.size() == 8);
+    auto ddl = [&](const std::string &stem, const std::string &sql) {
+        return Fits(shape.at("c_sql_sequence"), stem, sql) || Fits(shape.at("c_sql_log"), stem, sql) ||
+               Fits(shape.at("c_sql_trigger") + shape.at("c_sql_body"), stem, sql) || Fits(shape.at("c_sql_drop"), stem, sql);
+    };
+    HanaDialect d;
+    const std::pair<std::string, std::string> servers[] = {{"ERPL_REV", "ZCDC_"},
+                                                           {"ERPL_REV_QA", "ZCD_ERPL_REV_QA__"}};
+    for (const auto &[dest, stem] : servers)
+        for (const auto mode : {CdcMode::DeleteOnly, CdcMode::KeysIud, CdcMode::ImageIud}) {
+            CdcSpec spec;
+            spec.source = "/BIC/AFLIGHT";
+            spec.keys = {"MANDT", "/BIC/ZID"};
+            spec.columns = {"MANDT", "/BIC/ZID", "GUID", "TEXT"};
+            spec.binary_columns = {"GUID"};
+            spec.mode = mode;
+            NameCdcObjects(dest, spec);
+            const CdcPlan p = d.Plan(spec);
+            for (const auto &s : p.provision_ddl) { INFO(s); CHECK(ddl(stem, s)); }
+            for (const auto &s : p.teardown_ddl) { INFO(s); CHECK(ddl(stem, s)); }
+            CHECK(Fits(shape.at("c_sql_read"), stem, p.read_from));
+            std::string prune = p.prune_sql;
+            prune.replace(prune.find("%CONF%"), 6, "42");
+            CHECK(Fits(shape.at("c_sql_prune"), stem, prune));
+            for (const auto &s : {d.ProbeTablesSql(dest), d.ProbeSequencesSql(dest),
+                                  d.ProbeTriggersSql(dest)}) {
+                INFO(s);
+                CHECK(Fits(shape.at("c_sql_probe"), stem, s));
+            }
+        }
+
+    const std::string z = "ZCDC_";
+    for (const char *s : {
+             R"(DROP TABLE "SFLIGHT")",
+             R"(DROP TABLE "ZCD_ERPL_REV_QA__SFLIGHT_LOG")",
+             R"(DROP TABLE "ZCDC_SFLIGHT_LOG" CASCADE)",
+             R"(DROP TABLE "ZCDC_SFLIGHT_LOG"; DROP TABLE "SFLIGHT")",
+             R"(CREATE TRIGGER "ZCDC_A_D" AFTER DELETE ON "A" REFERENCING OLD ROW AS oldr FOR EACH ROW BEGIN DELETE FROM "B"; END)",
+             R"(CREATE TRIGGER "ZCDC_A_D" AFTER DELETE ON "A" REFERENCING OLD ROW AS oldr FOR EACH ROW BEGIN INSERT INTO "B" ("X") VALUES (:oldr."X",'D',"ZCDC_A_SEQ".NEXTVAL,CURRENT_TIMESTAMP); END)",
+             R"(CREATE COLUMN TABLE "ZCDC_A_LOG" AS (SELECT * FROM "B"))",
+             R"(CREATE VIEW "ZCDC_A_LOG" AS SELECT * FROM "B")"}) {
+        INFO(s);
+        CHECK_FALSE(ddl(z, s));
+    }
+    CHECK_FALSE(Fits(shape.at("c_sql_prune"), z, R"(DELETE FROM "SFLIGHT" WHERE "_SEQ" <= 1)"));
+    CHECK_FALSE(Fits(shape.at("c_sql_prune"), z, R"(DELETE FROM "ZCDC_A_LOG" WHERE "_SEQ" <= 1 OR 1=1)"));
+    CHECK_FALSE(Fits(shape.at("c_sql_read"), z, R"((SELECT "X" FROM "SFLIGHT") AS LOGREAD)"));
+    CHECK_FALSE(Fits(shape.at("c_sql_probe"), z,
+                     "SELECT TABLE_NAME FROM SYS.TABLES WHERE SCHEMA_NAME = CURRENT_SCHEMA AND "
+                     "TABLE_NAME LIKE 'A' UNION SELECT BNAME FROM USR02 WHERE BNAME LIKE '%' ESCAPE '/'"));
+}
 
 TEST_CASE("CDC dialect: HANA delete-only plan", "[cdc][dialect]") {
     HanaDialect d;
@@ -234,7 +324,7 @@ TEST_CASE("cdc_dialect: KEYS_IUD emits the net-key query, other modes do not",
     const auto k = d.Plan(s);
     REQUIRE_FALSE(k.netkeys_sql.empty());
     CHECK(k.netkeys_sql.find("row_number()") != std::string::npos);
-    CHECK(k.netkeys_sql.find("mandt,carrid") != std::string::npos);
+    CHECK(k.netkeys_sql.find("\"mandt\",\"carrid\"") != std::string::npos);
     // Only net inserts and updates -- a net delete has nothing to re-read.
     CHECK(k.netkeys_sql.find("('i','u')") != std::string::npos);
 
@@ -318,4 +408,26 @@ TEST_CASE("cdc_dialect: a binary KEY column is covered in every mode", "[cdc][ke
         CHECK(Contains(ddl, "\"GUID\" VARBINARY"));
         CHECK(Contains(p.read_from, "BINTOHEX(\"GUID\")"));
     }
+}
+
+TEST_CASE("cdc_dialect: the net-key query runs in DuckDB for keys named like SQL words",
+          "[cdc][keys][quoted]") {
+    HanaDialect d;
+    CdcSpec s;
+    s.source = "ZAWKWARD";
+    s.keys = {"ORDER", "/BIC/ZF"};
+    s.columns = {"ORDER", "/BIC/ZF", "PRIMARY"};
+    s.mode = CdcMode::KeysIud;
+    const auto p = d.Plan(s);
+
+    auto sql = p.netkeys_sql;
+    sql.replace(sql.find("%STG%"), 5, "stg");
+
+    erpl_rev::DuckDbBridge db;
+    db.Execute("CREATE TABLE stg(\"order\" VARCHAR, \"/bic/zf\" VARCHAR, \"" + p.op_col +
+               "\" VARCHAR, \"" + p.seq_col + "\" BIGINT)");
+    db.Execute("INSERT INTO stg VALUES ('1','a','I',1),('1','a','U',2),('2','b','D',3)");
+    const auto r = db.Query(sql);
+    REQUIRE(r.rows.size() == 1);
+    CHECK(r.rows[0] == R"({"order":"1","/bic/zf":"a"})");
 }

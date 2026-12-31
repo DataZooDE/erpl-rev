@@ -17,9 +17,25 @@ registered, and the `ERPL_REV` destination plus its function modules deployed â€
 of which `erpl-rev setup` does. If the console reports it cannot reach the server,
 `erpl-rev doctor` says which half is missing.
 
+With [more than one server](server.md#a-second-server-at-the-same-sap-system) the
+field **erpl-rev server** says which one the console asks.
+
 Type one or more `;`-separated statements in the top pane and press **Execute**. The
 last statement's result set fills the grid below; an error, or a statement with no
 result set, shows as text instead.
+
+## Column names that need quotes
+
+Columns keep their SAP names. Some of them are words of SQL, such as `PRIMARY` or
+`ORDER`, and some contain a slash. Write those in double quotes:
+
+```sql
+select "primary" from t006;
+select "/bic/zfield" from my_target;
+```
+
+Upper or lower case does not matter, with or without quotes. The same holds for
+`erpl-rev sql`.
 
 ## Layout
 

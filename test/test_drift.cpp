@@ -13,6 +13,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "drift.hpp"
+#include "duckdb_bridge.hpp"
 
 using namespace erpl_rev::drift;
 
@@ -44,7 +45,7 @@ TEST_CASE("drift: a new column is added automatically", "[drift]") {
     CHECK_FALSE(d.blocked);   // appending is safe
     const auto plan = AlterPlan(d, "t");
     REQUIRE(plan.size() == 1);
-    CHECK(plan[0] == "ALTER TABLE t ADD COLUMN NEWCOL VARCHAR");
+    CHECK(plan[0] == "ALTER TABLE t ADD COLUMN \"NEWCOL\" VARCHAR");
 }
 
 TEST_CASE("drift: a removed column blocks the target", "[drift]") {
@@ -123,4 +124,18 @@ TEST_CASE("drift: an addition alongside a removal still blocks", "[drift]") {
     const auto d = Diff(ddic, Target());
     CHECK(d.blocked);
     CHECK(AlterPlan(d, "t").empty());
+}
+
+TEST_CASE("drift: the plan adds a column named like an SQL word", "[drift][quoted]") {
+    auto ddic = Ddic();
+    ddic.push_back({"ORDER", "CHAR", 10, 0});
+    ddic.push_back({"/BIC/ZF", "CHAR", 10, 0});
+    const auto plan = AlterPlan(Diff(ddic, Target()), "t");
+    REQUIRE(plan.size() == 2);
+
+    erpl_rev::DuckDbBridge db;
+    db.Execute("CREATE TABLE t(mandt VARCHAR, id INTEGER, v VARCHAR)");
+    for (const auto &sql : plan) db.Execute(sql);
+    CHECK(db.Query("SELECT count(\"order\") + count(\"/bic/zf\") AS c FROM t").rows[0] ==
+          R"({"c":0})");
 }

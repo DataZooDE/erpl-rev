@@ -19,7 +19,7 @@ CLASS zcl_erpl_rev_widetest IMPLEMENTATION.
     DATA(d) = zcl_erpl_rev_util=>describe_table( iv_tab = 'ZWIDE_BSEG' iv_target = 'zwide_bseg' ).
     ok( cond = xsdbool( lines( d-fields ) > 200 ) what = 'wide_colcount'
         detail = |{ lines( d-fields ) }| ).
-    ok( cond = xsdbool( d-ddl CS 'WRBTR0000 DECIMAL(13,2)' ) what = 'wide_dec_typed' detail = d-ddl ).
+    ok( cond = xsdbool( d-ddl CS '"WRBTR0000" DECIMAL(13,2)' ) what = 'wide_dec_typed' detail = d-ddl ).
     ok( cond = xsdbool( d-keys CS 'BUKRS' AND d-keys CS 'BELNR'
                         AND d-keys CS 'GJAHR' AND d-keys CS 'BUZEI' )
         what = 'wide_keys' detail = d-keys ).

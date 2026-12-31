@@ -27,14 +27,31 @@ PARAMETERS: p_secs  TYPE i DEFAULT 2 OBLIGATORY,   " tick interval (>= 1s)
             p_stop  AS CHECKBOX,                   " ask a running daemon to stop
             p_stat  AS CHECKBOX.                   " report and exit
 
-CONSTANTS c_dest TYPE rfcdest VALUE 'ERPL_REV'.
+SELECTION-SCREEN BEGIN OF LINE.
+SELECTION-SCREEN COMMENT 1(30) c_rfcd FOR FIELD p_rfcd MODIF ID rfc.
+PARAMETERS p_rfcd TYPE rfcdest DEFAULT 'ERPL_REV' MODIF ID rfc.
+SELECTION-SCREEN END OF LINE.
 
 DATA gv_instance TYPE string.
+
+INITIALIZATION.
+  c_rfcd = 'erpl-rev server'.
+
+AT SELECTION-SCREEN OUTPUT.
+  " Which server: shown only where there is a choice.
+  IF p_rfcd = 'ERPL_REV' AND zcl_erpl_rev_util=>has_other_servers( ) = abap_false.
+    LOOP AT SCREEN.
+      IF screen-group1 = 'RFC'.
+        screen-active = '0'.
+        MODIFY SCREEN.
+      ENDIF.
+    ENDLOOP.
+  ENDIF.
 
 *---------------------------------------------------------------------*
 FORM q USING iv_sql TYPE string CHANGING cv_rows TYPE string cv_err TYPE string.
   CLEAR: cv_rows, cv_err.
-  CALL FUNCTION 'Z_DUCKDB_QUERY' DESTINATION c_dest
+  CALL FUNCTION 'Z_DUCKDB_QUERY' DESTINATION zcl_erpl_rev_util=>gv_dest
     EXPORTING iv_sql   = iv_sql
     IMPORTING ev_rows  = cv_rows
               ev_error = cv_err
@@ -47,7 +64,7 @@ ENDFORM.
 FORM plan USING iv_action TYPE string iv_target TYPE string iv_params TYPE string
           CHANGING cv_plan TYPE string cv_err TYPE string.
   CLEAR: cv_plan, cv_err.
-  CALL FUNCTION 'Z_DUCKDB_PLAN' DESTINATION c_dest
+  CALL FUNCTION 'Z_DUCKDB_PLAN' DESTINATION zcl_erpl_rev_util=>gv_dest
     EXPORTING iv_action = iv_action
               iv_target = iv_target
               iv_params = iv_params
@@ -61,6 +78,14 @@ ENDFORM.
 
 *---------------------------------------------------------------------*
 START-OF-SELECTION.
+  DATA(lv_nodest) = zcl_erpl_rev_util=>use_destination( p_rfcd ).
+  IF lv_nodest IS NOT INITIAL.
+    MESSAGE lv_nodest TYPE 'E'.
+  ENDIF.
+  DATA(lv_wrong) = zcl_erpl_rev_util=>check_server( ).
+  IF lv_wrong IS NOT INITIAL.
+    MESSAGE lv_wrong TYPE 'E'.
+  ENDIF.
 
   DATA lv_rows TYPE string.
   DATA lv_err  TYPE string.
@@ -294,7 +319,8 @@ FORM run_planned_cycles USING iv_plan TYPE string.
     ELSEIF lv_worker = 'true'.
       " Its own background job, through the existing per-target report -- no new
       " SAP object, which the footprint gate requires.
-      DATA lv_wjn TYPE tbtcjob-jobname VALUE 'ERPL_REV_CYCLE'.
+      DATA lv_wjn TYPE tbtcjob-jobname.
+      lv_wjn = zcl_erpl_rev_util=>job_name( 'CYCLE' ).
       DATA lv_wjc TYPE tbtcjob-jobcount.
       CALL FUNCTION 'JOB_OPEN' EXPORTING jobname = lv_wjn
         IMPORTING jobcount = lv_wjc EXCEPTIONS OTHERS = 1.
@@ -304,6 +330,7 @@ FORM run_planned_cycles USING iv_plan TYPE string.
         " one-shot was never spent -- so the next tick detached it again.
         SUBMIT z_erpl_rev_delta WITH p_tgt = lv_target WITH p_load = lv_load
           WITH p_once = abap_true
+          WITH p_rfcd = zcl_erpl_rev_util=>gv_dest
           VIA JOB lv_wjn NUMBER lv_wjc AND RETURN.
         CALL FUNCTION 'JOB_CLOSE' EXPORTING jobcount = lv_wjc jobname = lv_wjn
                                             strtimmed = abap_true EXCEPTIONS OTHERS = 1.

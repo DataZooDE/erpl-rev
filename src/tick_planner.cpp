@@ -132,6 +132,14 @@ TickPlan PlanTick(const std::vector<TargetRow> &targets, const std::vector<CdcRo
                                                        : now_epoch - t.last_run_epoch;
             if (since < needed) continue;
             overdue = since - needed;
+            // Its place in the queue counts from the last ATTEMPT where no success says otherwise:
+            // last_run moves on success only. By that measure a failing target stays the most overdue
+            // and keeps its slot on every tick, and one that never ran is one second late for ever.
+            // One interval, not the backoff: that would keep a repaired target out for days. A cycle
+            // still RUNNING here died; it has waited for its lease and keeps its place.
+            const bool failing = t.fail_count > 0 && t.status != "RUNNING";
+            if (failing || t.last_run_epoch <= 0)
+                overdue = now_epoch - std::max(t.last_run_epoch, t.lease_epoch) - (failing ? interval : 0.0);
         }
 
         due.push_back({&t, overdue, IsFullLoad(EffectiveLoadType(t))});

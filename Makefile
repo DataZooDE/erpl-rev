@@ -24,7 +24,7 @@ BUILD_DIR := build
 # STATIC_DUCKDB=OFF falls back to the prebuilt distribution in DUCKDB_DIST
 # (fetched by `make duckdb-dist`), which builds in seconds instead of minutes
 # and is the faster loop when the change has nothing to do with DuckDB.
-DUCKDB_VERSION ?= 1.5.5
+DUCKDB_VERSION ?= 2.0.1
 DUCKDB_DIST ?= $(CURDIR)/vendor/duckdb-$(DUCKDB_VERSION)
 STATIC_DUCKDB ?= ON
 

@@ -62,7 +62,20 @@ CLASS zcl_erpl_rev_partest IMPLEMENTATION.
         ok( cond = xsdbool( zcl_erpl_rev_util=>recommend_jobs( iv_rows = 10000000 iv_cap = 8 ) = 8 )
             what = 'recommend_jobs_cap' detail = |{ zcl_erpl_rev_util=>recommend_jobs( iv_rows = 10000000 iv_cap = 8 ) }| ).
 
-        zcl_erpl_rev_util=>query( |DROP TABLE IF EXISTS par_tgt| ).
+        " A background worker gets its filter through SUBMIT. T006 has units in small
+        " letters (kml, ttj). A worker that turns the filter into capital letters
+        " leaves them out and reports no error.
+        DATA(rl) = zcl_erpl_rev_util=>replicate_portions(
+          iv_tab = 'T006' iv_target = 'par_lower' iv_recreate = abap_true
+          it_portions = VALUE #( ( portion_no = 1 predicate = |MSEHI <= 'zzz'| ) )
+          iv_columns = `` iv_init = `` iv_batch = 0 iv_params = `` ).
+        DATA(ql) = zcl_erpl_rev_util=>query( |SELECT count(*) AS c FROM par_lower| ).
+        SELECT COUNT(*) FROM t006 WHERE msehi <= 'zzz' INTO @DATA(lv_units).
+        ok( cond = xsdbool( rl-error IS INITIAL AND ql-rows CS |"c":{ lv_units }| )
+            what = 'worker_filter_keeps_small_letters'
+            detail = |duck={ ql-rows } sap={ lv_units } err=[{ rl-error }]| ).
+
+        zcl_erpl_rev_util=>query( |DROP TABLE IF EXISTS par_tgt; DROP TABLE IF EXISTS par_lower| ).
         out->write( |PARTITION RESULT pass={ mv_pass } fail={ mv_fail }| ).
       CATCH cx_root INTO DATA(lx).
         out->write( |DUMP: { lx->get_text( ) }| ).

@@ -1,6 +1,7 @@
 #include "duckdb_bridge.hpp"
 #include "control_schema.hpp"
 #include "cycle.hpp"
+#include "sql_name.hpp"
 #include "transform_macros.hpp"
 
 #include <map>
@@ -9,14 +10,18 @@
 #include "json_util.hpp"
 #include "sxml_binary.hpp"
 
+#include <chrono>
 #include <cstdlib>
 #include <future>
 #include <mutex>
+#include <random>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 #include <unordered_map>
 
 #include "duckdb.hpp"
+#include "duckdb/main/query_result_stream.hpp"
 
 // Same guard as erpl_rev_telemetry.cpp: the version is a compile definition on
 // the real targets, and this keeps the file compilable (and readable by tooling)
@@ -115,6 +120,62 @@ bool AllowedCdcTransition(const std::string &from, const std::string &to) {
     return false;
 }
 
+// Two transactions wrote the same row or catalog entry and this one lost.
+struct WriteConflict : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+[[noreturn]] void ThrowQueryError(const duckdb::BaseQueryResult &r) {
+    const std::string msg = "DuckDB query failed: " + r.GetError();
+    if (r.GetErrorObject().Type() == duckdb::ExceptionType::TRANSACTION &&
+        (msg.find("Conflict on") != std::string::npos ||
+         msg.find("write-write conflict") != std::string::npos))
+        throw WriteConflict(msg);
+    throw std::runtime_error(msg);
+}
+
+[[noreturn]] void ThrowQueryError(const duckdb::ResultStreamBase &r) {
+    const std::string msg = "DuckDB query failed: " + r.GetError();
+    if (r.GetErrorObject().Type() == duckdb::ExceptionType::TRANSACTION &&
+        (msg.find("Conflict on") != std::string::npos ||
+         msg.find("write-write conflict") != std::string::npos))
+        throw WriteConflict(msg);
+    throw std::runtime_error(msg);
+}
+
+// DuckDB v2.0.1 replaced Connection::SendQuery (multi-statement chained ->next)
+// with single-statement Connection::Submit + QueryResultStream. Run leading
+// statements eagerly and submit the last statement, streaming only when safe
+// for early cancellation (SELECT that writes nothing).
+bool RunLeadingAndSubmitLast(
+    duckdb::Connection &con, const std::string &sql,
+    duckdb::unique_ptr<duckdb::QueryResult> &res_out,
+    std::unique_ptr<duckdb::QueryResultStream<duckdb::ChunkFormat>> &stream_out) {
+    auto stmts = con.ExtractStatements(sql);
+    if (stmts.empty()) return false;
+    for (size_t i = 0; i + 1 < stmts.size(); ++i) {
+        auto lead = con.Query(std::move(stmts[i]));
+        if (lead->HasError()) ThrowQueryError(*lead);
+    }
+    const auto st_type = stmts.back()->type;
+    auto submitted = con.Submit(std::move(stmts.back()));
+    if (submitted->HasError()) ThrowQueryError(*submitted);
+    if (duckdb::StreamsByDefault(st_type, *submitted, /*reads_to_the_end=*/false)) {
+        stream_out = std::make_unique<duckdb::QueryResultStream<duckdb::ChunkFormat>>(
+            std::move(submitted));
+    } else {
+        // Materialize() only marks the result retained; Complete() actually
+        // runs it now so DDL/DML without QUERY_RESULT execute and any error
+        // (e.g. WriteConflict) is surfaced via ThrowQueryError instead of
+        // throwing InvalidInputException from Fetch().
+        submitted->Materialize();
+        submitted->Complete();
+        if (submitted->HasError()) ThrowQueryError(*submitted);
+        res_out = std::move(submitted);
+    }
+    return true;
+}
+
 } // namespace
 
 // A streaming cursor owns its OWN DuckDB connection (DuckDB permits only one
@@ -133,7 +194,8 @@ bool AllowedCdcTransition(const std::string &from, const std::string &to) {
 // background task stops touching `result`/`con` before those are destroyed.
 struct Cursor {
     std::unique_ptr<duckdb::Connection> con;
-    std::unique_ptr<duckdb::QueryResult> result;
+    duckdb::unique_ptr<duckdb::QueryResult> result;
+    std::unique_ptr<duckdb::QueryResultStream<duckdb::ChunkFormat>> stream;
     std::vector<QueryColumn> columns;
     std::mutex mtx;          // serialises Fetch on this cursor
     bool done = false;
@@ -162,9 +224,16 @@ CursorPage ProducePage(Cursor &cur, long long page_rows) {
 
     long long got = 0;
     while (page_rows <= 0 || got < page_rows) {
-        auto chunk = cur.result->Fetch();
-        if (cur.result->HasError())
-            throw std::runtime_error("DuckDB query failed: " + cur.result->GetError());
+        duckdb::unique_ptr<duckdb::DataChunk> chunk;
+        if (cur.stream) {
+            chunk = cur.stream->Fetch();
+            if (cur.stream->HasError())
+                throw std::runtime_error("DuckDB query failed: " + cur.stream->GetError());
+        } else {
+            chunk = cur.result->Fetch();
+            if (cur.result->HasError())
+                throw std::runtime_error("DuckDB query failed: " + cur.result->GetError());
+        }
         if (!chunk || chunk->size() == 0) { cur.done = true; break; }
         chunk->Flatten();   // guarantee FLAT vectors so string_t reads are direct
         const duckdb::idx_t n = chunk->size();
@@ -408,7 +477,7 @@ DuckDbBridge::DuckDbBridge(const std::string &path, const std::string &init_sql)
     {
         auto t = con.Query("SELECT count(*) FROM duckdb_tables() WHERE lower(table_name)='tcurx'");
         have_tcurx = !t->HasError() && t->RowCount() > 0 &&
-                     t->GetValue(0, 0).GetValue<int64_t>() > 0;
+                     t->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>() > 0;
     }
     auto cmac = con.Query(CurrencyMacroSql(have_tcurx));
     if (cmac->HasError())
@@ -447,20 +516,24 @@ DuckDbBridge::~DuckDbBridge() = default;
 CursorOpen DuckDbBridge::OpenCursor(const std::string &sql) {
     auto cur = std::make_shared<Cursor>();
     cur->con = std::make_unique<duckdb::Connection>(*db_);
-    auto r = cur->con->SendQuery(sql);   // streaming; runs all statements, streams the last
-    if (r->HasError())
-        throw std::runtime_error("DuckDB query failed: " + r->GetError());
+    duckdb::unique_ptr<duckdb::QueryResult> res;
+    std::unique_ptr<duckdb::QueryResultStream<duckdb::ChunkFormat>> stream;
+    if (!RunLeadingAndSubmitLast(*cur->con, sql, res, stream))
+        throw std::runtime_error("DuckDB query failed: empty statement");
+    const auto &names = stream ? stream->GetNames() : res->GetNames();
+    const auto &types = stream ? stream->GetTypes() : res->GetTypes();
     std::unordered_map<std::string, int> seen;
-    for (duckdb::idx_t c = 0; c < r->ColumnCount(); c++) {
-        std::string name = SanitizeColName(r->names[c]);
+    for (duckdb::idx_t c = 0; c < names.size(); c++) {
+        std::string name = SanitizeColName(names[c].GetIdentifierName());
         if (int &n = seen[name]) {            // collision -> suffix _2, _3, …
             std::string suffix = "_" + std::to_string(++n);
             if (name.size() + suffix.size() > 30) name = name.substr(0, 30 - suffix.size());
             name += suffix;
         } else { n = 1; }
-        cur->columns.push_back({name, r->types[c].ToString()});
+        cur->columns.push_back({name, types[c].ToString()});
     }
-    cur->result = std::move(r);
+    cur->result = std::move(res);
+    cur->stream = std::move(stream);
 
     std::lock_guard<std::mutex> lk(cursors_->mtx);
     if (cursors_->map.size() >= CursorStore::kMaxOpen)
@@ -531,6 +604,14 @@ void DuckDbBridge::Execute(const std::string &sql) {
 
 std::string DuckDbBridge::StartQuack(const std::string &listen, bool allow_other_host,
                                     const std::string &token) {
+    // quack_serve's token generator calls DatabaseInstance::GetEncryptionUtil(false),
+    // which autoloads httpfs. Install and load httpfs in the host before entering
+    // quack.duckdb_extension so a missing httpfs cannot throw from
+    // InstallExternalExtension across the static-libgcc / dynamic-libstdc++
+    // boundary (SIGABRT on Linux) or raise InvalidConfigurationException on Windows.
+    Execute("INSTALL httpfs");
+    Execute("LOAD httpfs");
+
     // The quack extension is not bundled — pull it from the configured
     // extension repository (idempotent if already cached) and load it.
     Execute("INSTALL quack");
@@ -582,37 +663,62 @@ void DuckDbBridge::StopQuack(const std::string &listen) {
 }
 
 QueryResult DuckDbBridge::Query(const std::string &sql, long long max_rows, bool want_total) {
-    // Stream the result: SendQuery runs any leading statements (INSTALL/LOAD/…)
-    // eagerly and returns the LAST statement's result lazily, so a capped SELECT
-    // stops after cap+1 rows instead of materializing + draining the whole result
+    // Drivers running side by side write the same rows -- every one of them
+    // claims the oldest queued command -- and DuckDB fails all but one writer.
+    // A lone statement in its own transaction was then not applied at all, so
+    // running it again is safe. Anything longer may have applied its earlier
+    // statements and is never repeated.
+    constexpr int kAttempts = 100;
+    for (int attempt = 1;; ++attempt) {
+        try {
+            return QueryOnce(sql, max_rows, want_total);
+        } catch (const WriteConflict &) {
+            if (attempt >= kAttempts ||
+                duckdb::Connection(*db_).ExtractStatements(sql).size() != 1)
+                throw;
+        }
+        // Jittered, so the losers do not collide again in step.
+        thread_local std::minstd_rand rng(std::random_device{}());
+        const int ceiling_ms = attempt < 20 ? attempt : 20;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1 + rng() % ceiling_ms));
+    }
+}
+
+QueryResult DuckDbBridge::QueryOnce(const std::string &sql, long long max_rows, bool want_total) {
+    // Stream the result: RunLeadingAndSubmitLast runs any leading statements
+    // eagerly and streams the LAST statement lazily when safe for early stop
     // (a capped `SELECT *` over a huge table no longer scans it all). With
     // want_total=true (or no cap), the full result is drained to report the exact
-    // total. Non-result final statements (INSERT/DDL/…) just run.
+    // total. Non-result final statements (INSERT/DDL/…) materialize and return.
     duckdb::Connection con(*db_);
-    auto head = con.SendQuery(sql);
-    if (head->HasError())
-        throw std::runtime_error("DuckDB query failed: " + head->GetError());
-    // Multi-statement: leading statements are materialized + chained via ->next;
-    // the LAST is the (streamed) result we return. `head` owns the chain — when it
-    // destructs on return, an early-stopped stream is cancelled.
-    duckdb::QueryResult *r = head.get();
-    while (r->next) r = r->next.get();
-    if (r->HasError())
-        throw std::runtime_error("DuckDB query failed: " + r->GetError());
-
+    duckdb::unique_ptr<duckdb::QueryResult> res;
+    std::unique_ptr<duckdb::QueryResultStream<duckdb::ChunkFormat>> stream;
     QueryResult out;
-    if (r->properties.return_type != duckdb::StatementReturnType::QUERY_RESULT)
+    if (!RunLeadingAndSubmitLast(con, sql, res, stream))
         return out;
 
-    const idx_t ncol = r->ColumnCount();
+    const auto &props = stream ? stream->GetStatementProperties() : res->GetStatementProperties();
+    if (props.return_type != duckdb::StatementReturnType::QUERY_RESULT)
+        return out;
+
+    const auto &names = stream ? stream->GetNames() : res->GetNames();
+    const auto &types = stream ? stream->GetTypes() : res->GetTypes();
+    const idx_t ncol = names.size();
     for (idx_t c = 0; c < ncol; c++)
-        out.columns.push_back({r->names[c], r->types[c].ToString()});
+        out.columns.push_back({names[c].GetIdentifierName(), types[c].ToString()});
 
     long long total = 0;   // rows seen (== shipped unless want_total drains past cap)
     bool more = false;     // at least one row exists beyond the cap
     bool stop = false;
     while (!stop) {
-        auto chunk = r->Fetch();
+        duckdb::unique_ptr<duckdb::DataChunk> chunk;
+        if (stream) {
+            chunk = stream->Fetch();
+            if (stream->HasError()) ThrowQueryError(*stream);
+        } else {
+            chunk = res->Fetch();
+            if (res->HasError()) ThrowQueryError(*res);
+        }
         if (!chunk || chunk->size() == 0) break;
         const idx_t nrow = chunk->size();
         for (idx_t row = 0; row < nrow; row++) {
@@ -632,7 +738,7 @@ QueryResult DuckDbBridge::Query(const std::string &sql, long long max_rows, bool
                 if (val.IsNull()) {
                     obj += "null";
                 } else {
-                    auto id = r->types[c].id();
+                    auto id = types[c].id();
                     bool numeric =
                         id == duckdb::LogicalTypeId::TINYINT ||
                         id == duckdb::LogicalTypeId::SMALLINT ||
@@ -673,15 +779,11 @@ std::string BuildInsert(const std::string &target,
                         IngestMode mode,
                         const std::vector<std::string> &key_cols) {
     std::ostringstream sql;
-    sql << "INSERT INTO " << target << " (";
-    for (size_t i = 0; i < cols.size(); i++) { if (i) sql << ","; sql << cols[i]; }
-    sql << ") VALUES (";
+    sql << "INSERT INTO " << target << " (" << sqlname::QuoteList(cols) << ") VALUES (";
     for (size_t i = 0; i < cell_sql.size(); i++) { if (i) sql << ","; sql << cell_sql[i]; }
     sql << ")";
     if (mode == IngestMode::Upsert && !key_cols.empty()) {
-        sql << " ON CONFLICT (";
-        for (size_t i = 0; i < key_cols.size(); i++) { if (i) sql << ","; sql << key_cols[i]; }
-        sql << ") DO UPDATE SET ";
+        sql << " ON CONFLICT (" << sqlname::QuoteList(key_cols) << ") DO UPDATE SET ";
         bool first = true;
         for (auto &col : cols) {
             bool is_key = false;
@@ -689,13 +791,29 @@ std::string BuildInsert(const std::string &target,
             if (is_key) continue;
             if (!first) sql << ",";
             first = false;
-            sql << col << "=excluded." << col;
+            sql << sqlname::QuoteIdent(col) << "=excluded." << sqlname::QuoteIdent(col);
         }
     }
     return sql.str();
 }
 
 } // namespace
+
+// A full reload (SNAPSHOT) reads into `<target>__snap` for as long as the table
+// takes, and the lease of its target lasts 600 s. A second run that finds it
+// expired creates the same stage again under the first one, and the first merges
+// what little is in it. So every package of a running reload keeps the lease,
+// also those of its parallel workers. Once a minute is enough. If two packages
+// renew it at once, one of them fails, and that is as good.
+static void KeepLease(duckdb::Connection &con, const std::string &staging) {
+    static const std::string suffix = "__snap";
+    if (staging.size() <= suffix.size() ||
+        LowerName(staging.substr(staging.size() - suffix.size())) != suffix)
+        return;
+    con.Query("UPDATE _erpl_rev_delta_state SET lease_ts = now() WHERE lower(target) = lower(" +
+              SqlLit(staging.substr(0, staging.size() - suffix.size())) +
+              ") AND status = 'RUNNING' AND lease_ts < now() - INTERVAL 60 SECOND");
+}
 
 long long DuckDbBridge::Ingest(const std::string &target,
                                const std::string &json_rows,
@@ -709,6 +827,7 @@ long long DuckDbBridge::Ingest(const std::string &target,
     // typed CREATE TABLE, before any rows are inserted.
     if (!init_sql.empty()) Exec(con, init_sql);
     if (!ddl.empty()) Exec(con, ddl);
+    KeepLease(con, target);
 
     auto rows = json::ParseRows(json_rows);
     if (rows.empty()) {
@@ -761,6 +880,7 @@ long long DuckDbBridge::IngestBxml(const std::string &target,
     duckdb::Connection con(*db_);
     if (!init_sql.empty()) Exec(con, init_sql);
     if (!ddl.empty()) Exec(con, ddl);
+    KeepLease(con, target);
 
     // Streamed, not materialised. `Decode` would build the whole package as a
     // vector<vector<string>> first -- 21 million std::string allocations and
@@ -811,7 +931,7 @@ long long DuckDbBridge::IngestBxml(const std::string &target,
             throw std::runtime_error("DuckDB describe failed: " + desc->GetError());
         std::unordered_map<std::string, duckdb::LogicalType> tcol;
         for (duckdb::idx_t c = 0; c < desc->ColumnCount(); c++)
-            tcol.emplace(LowerName(desc->names[c]), desc->types[c]);
+            tcol.emplace(LowerName(desc->ColumnName(c).GetIdentifierName()), desc->GetTypes()[c]);
         coltypes.reserve(ncols);
         for (auto &cn : cols) {
             auto it = tcol.find(LowerName(cn));
@@ -827,19 +947,21 @@ long long DuckDbBridge::IngestBxml(const std::string &target,
             vtypes.push_back(coltypes[i].id() == duckdb::LogicalTypeId::BLOB
                                  ? duckdb::LogicalType::BLOB
                                  : duckdb::LogicalType::VARCHAR);
-        duckdb::vector<std::string> vnames(cols.begin(), cols.end());
+        duckdb::vector<duckdb::Identifier> vnames;
+        vnames.reserve(cols.size());
+        for (const auto &cn : cols) {
+            vnames.emplace_back(cn);
+        }
 
         // One set-based statement with per-column casts (atomic: a bad cast
         // aborts the whole package and leaves the target unchanged).
-        // Use the target's actual (lowercased) column names everywhere. An
-        // UPPERCASE target column list in `INSERT … (COLS) … ON CONFLICT`
-        // mis-maps the conflict arbiter and nulls the key -- lowercase (matching
-        // the stored names) is safe.
+        // Column names are quoted (PRIMARY, /BIC/ZF) and lower-cased; DuckDB
+        // matches them case-insensitively, quoted or not.
         std::string proj;
         for (size_t i = 0; i < cols.size(); i++) {
             if (is_op(cols[i])) continue;
             if (!proj.empty()) proj += ",";
-            const std::string cn = LowerName(cols[i]);
+            const std::string cn = sqlname::QuoteIdent(LowerName(cols[i]));
             switch (coltypes[i].id()) {
                 case duckdb::LogicalTypeId::BLOB:
                 case duckdb::LogicalTypeId::VARCHAR:
@@ -869,7 +991,7 @@ long long DuckDbBridge::IngestBxml(const std::string &target,
         for (size_t i = 0; i < cols.size(); i++) {
             if (is_op(cols[i])) continue;
             if (!collist.empty()) collist += ",";
-            collist += LowerName(cols[i]);
+            collist += sqlname::QuoteIdent(LowerName(cols[i]));
         }
 
         // Apply mode. Upsert/Merge with keys apply as one native, atomic
@@ -893,30 +1015,32 @@ long long DuckDbBridge::IngestBxml(const std::string &target,
             std::string on, setlist, svals;
             for (size_t i = 0; i < key_cols.size(); i++) {
                 if (i) on += " AND ";
-                const std::string k = LowerName(key_cols[i]);
+                const std::string k = sqlname::QuoteIdent(LowerName(key_cols[i]));
                 on += "t." + k + " = s." + k;
             }
             for (size_t i = 0; i < cols.size(); i++) {
                 if (is_op(cols[i])) continue;
-                const std::string cn = LowerName(cols[i]);
+                const std::string name = LowerName(cols[i]);
+                const std::string cn = sqlname::QuoteIdent(name);
                 if (!svals.empty()) svals += ",";
                 svals += "s." + cn;
-                if (is_key(cn)) continue;
+                if (is_key(name)) continue;
                 if (!setlist.empty()) setlist += ",";
                 setlist += cn + "=s." + cn;
             }
             // Source: the cast projection, plus the op control column for delta MERGE.
             std::string src = "SELECT " + proj;
-            if (merge) src += ", " + opl;
+            const std::string op = sqlname::QuoteIdent(opl);
+            if (merge) src += ", " + op;
             src += " FROM " + src_rel;
 
             sql = "MERGE INTO " + target + " AS t USING (" + src + ") AS s ON " + on;
             if (merge) {
                 // op_col (I/U/D) drives the action: delete D rows, upsert I/U rows.
-                sql += " WHEN MATCHED AND lower(s." + opl + ") = 'd' THEN DELETE";
+                sql += " WHEN MATCHED AND lower(s." + op + ") = 'd' THEN DELETE";
                 if (!setlist.empty())
-                    sql += " WHEN MATCHED AND lower(s." + opl + ") IN ('i','u') THEN UPDATE SET " + setlist;
-                sql += " WHEN NOT MATCHED AND lower(s." + opl + ") IN ('i','u') THEN INSERT (" +
+                    sql += " WHEN MATCHED AND lower(s." + op + ") IN ('i','u') THEN UPDATE SET " + setlist;
+                sql += " WHEN NOT MATCHED AND lower(s." + op + ") IN ('i','u') THEN INSERT (" +
                        collist + ") VALUES (" + svals + ")";
             } else {
                 if (!setlist.empty()) sql += " WHEN MATCHED THEN UPDATE SET " + setlist;
@@ -924,11 +1048,11 @@ long long DuckDbBridge::IngestBxml(const std::string &target,
             }
         } else {
             std::string sel = "SELECT " + proj + " FROM " + src_rel;
-            if (merge) sel += " WHERE lower(" + opl + ") IN ('i','u')";   // exclude deletes
+            if (merge) sel += " WHERE lower(" + sqlname::QuoteIdent(opl) + ") IN ('i','u')";   // exclude deletes
             sql = "INSERT INTO " + target + " (" + collist + ") " + sel;
         }
 
-        app = std::make_unique<duckdb::QueryAppender>(con, sql, vtypes, vnames, src_rel);
+        app = std::make_unique<duckdb::QueryAppender>(con, sql, vtypes, vnames, duckdb::Identifier(src_rel));
         chunk.Initialize(duckdb::Allocator::DefaultAllocator(), vtypes);
         chunk.Reset();
     };
@@ -939,7 +1063,7 @@ long long DuckDbBridge::IngestBxml(const std::string &target,
     auto on_row = [&](const std::vector<std::string_view> &vals) {
         for (size_t c = 0; c < ncols; c++) {
             duckdb::Vector &v = chunk.data[c];
-            auto out = duckdb::FlatVector::GetData<duckdb::string_t>(v);
+            auto out = duckdb::FlatVector::GetDataMutable<duckdb::string_t>(v);
             std::string_view cell = c < vals.size() ? vals[c] : std::string_view();
             // AddStringOrBlob: no UTF-8 validation -- fits both VARCHAR text and
             // raw BLOB bytes.
@@ -989,20 +1113,93 @@ SnapshotResult DuckDbBridge::SnapshotMerge(const std::string &target,
                                            const std::vector<std::string> &keys) {
     duckdb::Connection con(*db_);
 
-    // Target columns (lowercased) for the DO UPDATE SET list.
-    auto desc = con.Query("SELECT * FROM " + target + " LIMIT 0");
-    if (desc->HasError())
-        throw std::runtime_error("DuckDB describe failed: " + desc->GetError());
+    // From the first look at the stage to the last write everything sees one
+    // state. The stage has a fixed name: a run whose lease ran out can still be
+    // here while the next one creates it again, empty at first. Counted outside
+    // the transaction, the rows below could be there and the merge find none.
+    Exec(con, "BEGIN");
+    struct Undo {
+        duckdb::Connection &con;
+        bool committed = false;
+        ~Undo() { if (!committed) con.Query("ROLLBACK"); }
+    } undo{con};
+
+    // Column names (lowercased) and types of a table.
+    auto describe = [&](const std::string &table) {
+        auto d = con.Query("SELECT * FROM " + table + " LIMIT 0");
+        if (d->HasError())
+            throw std::runtime_error("DuckDB describe failed: " + d->GetError());
+        std::vector<std::pair<std::string, std::string>> out;
+        for (duckdb::idx_t c = 0; c < d->ColumnCount(); c++)
+            out.emplace_back(LowerName(d->ColumnName(c).GetIdentifierName()), d->GetTypes()[c].ToString());
+        return out;
+    };
+    auto target_cols = describe(target);
+    const auto stage_cols = describe(staging);
+    auto has = [](const std::vector<std::pair<std::string, std::string>> &cols,
+                  const std::string &name) {
+        for (const auto &c : cols)
+            if (c.first == name) return true;
+        return false;
+    };
+
+    // What the registration asks for: a change log, and possibly a column
+    // subset. An unregistered target has neither.
+    bool want_log = false, subset = false, allow_empty = false;
+    {
+        auto reg = con.Query("SELECT coalesce(log_enabled,false), coalesce(columns,''), "
+                             "coalesce(allow_empty_reload,false) "
+                             "FROM _erpl_rev_delta_state WHERE lower(target)=lower(" + SqlLit(target) + ")");
+        if (reg->HasError())
+            throw std::runtime_error("DuckDB snapshot registration read failed: " +
+                                     reg->GetError());
+        if (reg->RowCount() > 0) {
+            want_log = reg->Collection().GetRows().GetValue(0, 0).GetValue<bool>();
+            subset = !reg->Collection().GetRows().GetValue(1, 0).ToString().empty();
+            allow_empty = reg->Collection().GetRows().GetValue(2, 0).GetValue<bool>();
+        }
+    }
+
+    // A column the snapshot no longer carries cannot be merged without deciding
+    // what happens to the values already replicated. Refuse before anything
+    // changes, and say which one.
+    std::string missing;
+    for (const auto &c : target_cols)
+        if (!has(stage_cols, c.first)) missing += (missing.empty() ? "" : ", ") + c.first;
+    if (!missing.empty())
+        throw std::runtime_error(
+            "snapshot: target " + target + " has column(s) the source no longer delivers: " +
+            missing + ". The target was not changed; drop the column(s), or drop the target "
+            "and let the next run load it again.");
+
+    // The source grew: widen the target by the same columns, inside the merge
+    // transaction, so their values arrive in this run. A registered column
+    // subset is a decision to not replicate the rest.
+    SnapshotResult res;
+    std::vector<std::string> widen;
+    if (!subset)
+        for (const auto &c : stage_cols)
+            if (!has(target_cols, c.first)) {
+                res.added_columns.push_back(c.first);
+                widen.push_back("ALTER TABLE " + target + " ADD COLUMN " +
+                                sqlname::QuoteIdent(c.first) + " " + c.second);
+                target_cols.push_back(c);
+            }
+
     std::vector<std::string> cols;
-    for (duckdb::idx_t c = 0; c < desc->ColumnCount(); c++)
-        cols.push_back(LowerName(desc->names[c]));
+    for (const auto &c : target_cols) cols.push_back(c.first);
+    auto is_key = [&](const std::string &name) {
+        for (const auto &k : keys)
+            if (LowerName(k) == name) return true;
+        return false;
+    };
 
     // Join predicate "a.k1 = b.k1 AND a.k2 = b.k2 …" for the anti-joins.
     auto key_join = [&](const std::string &a, const std::string &b) {
         std::string j;
         for (size_t i = 0; i < keys.size(); i++) {
             if (i) j += " AND ";
-            const std::string k = LowerName(keys[i]);
+            const std::string k = sqlname::QuoteIdent(LowerName(keys[i]));
             j += a + "." + k + " = " + b + "." + k;
         }
         return j;
@@ -1011,7 +1208,6 @@ SnapshotResult DuckDbBridge::SnapshotMerge(const std::string &target,
     // Exact ins/upd/del counts, computed from the pre-merge sets (cheap key-only
     // anti-joins). ins = snapshot keys new to target; upd = keys in both;
     // del = target keys absent from the snapshot.
-    SnapshotResult res;
     {
         const std::string ej = key_join("t", "s");
         std::string q =
@@ -1025,24 +1221,35 @@ SnapshotResult DuckDbBridge::SnapshotMerge(const std::string &target,
         auto cr = con.Query(q);
         if (cr->HasError())
             throw std::runtime_error("DuckDB snapshot count failed: " + cr->GetError());
-        res.ins = cr->GetValue(0, 0).GetValue<int64_t>();
-        res.upd = cr->GetValue(1, 0).GetValue<int64_t>();
-        res.del = cr->GetValue(2, 0).GetValue<int64_t>();
+        res.ins = cr->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>();
+        res.upd = cr->Collection().GetRows().GetValue(1, 0).GetValue<int64_t>();
+        res.del = cr->Collection().GetRows().GetValue(2, 0).GetValue<int64_t>();
     }
+
+    // No rows at all, against a target that has some: the same rule as for a
+    // full reload (cycle.cpp). A wrong filter or a missing right reads like an
+    // empty source, and a delete cannot be taken back.
+    if (res.ins + res.upd == 0 && res.del > 0 && !allow_empty)
+        throw std::runtime_error(
+            "snapshot: the source gave no rows while target " + target + " holds " +
+            std::to_string(res.del) + "; the target was not changed. If the source really "
+            "is empty, register the target with --allow-empty-reload and run it again.");
 
     // Reconcile the full snapshot onto the target with one native MERGE INTO:
     // update matched keys, insert new keys, delete target keys absent from the
     // snapshot — then drop the staging table, atomically. (HLD §4.3.)
-    std::string setlist, collist, svals;
-    for (auto &cn : cols) {
-        if (!collist.empty()) { collist += ","; svals += ","; }
+    std::string setlist, collist, svals, tvals, changed;
+    for (const auto &[name, type] : target_cols) {
+        const std::string cn = sqlname::QuoteIdent(name);
+        if (!collist.empty()) { collist += ","; svals += ","; tvals += ","; }
         collist += cn;
         svals += "s." + cn;
-        bool is_key = false;
-        for (auto &k : keys) if (LowerName(k) == cn) { is_key = true; break; }
-        if (is_key) continue;
-        if (!setlist.empty()) setlist += ",";
+        tvals += "t." + cn;
+        if (is_key(name)) continue;
+        if (!setlist.empty()) { setlist += ","; changed += " OR "; }
         setlist += cn + "=s." + cn;
+        // Compared as the target will store it.
+        changed += "t." + cn + " IS DISTINCT FROM CAST(s." + cn + " AS " + type + ")";
     }
     std::string m = "MERGE INTO " + target + " AS t USING " + staging + " AS s ON " +
                     key_join("t", "s");
@@ -1050,15 +1257,39 @@ SnapshotResult DuckDbBridge::SnapshotMerge(const std::string &target,
     m += " WHEN NOT MATCHED THEN INSERT (" + collist + ") VALUES (" + svals + ")";
     m += " WHEN NOT MATCHED BY SOURCE THEN DELETE";
 
-    Exec(con, "BEGIN");
-    try {
-        Exec(con, m);
-        Exec(con, "DROP TABLE " + staging);
-        Exec(con, "COMMIT");
-    } catch (...) {
-        Exec(con, "ROLLBACK");
-        throw;
+    for (const auto &w : widen) Exec(con, w);
+
+    // The change log, in the shape and with the meaning the watermark tier
+    // gives it, and in the same transaction as the merge. Written BEFORE the
+    // merge, which destroys what the three statements compare against. Only
+    // real changes: a snapshot re-reads every row on every run.
+    if (want_log) {
+        cycle::EnsureChangeLog(con, target, cols);
+        const std::string log = cycle::ChangeLogName(target);
+        auto rq = con.Query("SELECT nextval('_erpl_rev_run_seq')");
+        if (rq->HasError())
+            throw std::runtime_error("snapshot: cannot allocate a run id: " + rq->GetError());
+        const std::string run_id = std::to_string(rq->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>());
+        // _commit_ts stays NULL: a snapshot has no source clock.
+        auto append = [&](const std::string &vals, const char *op, const std::string &from) {
+            Exec(con, "INSERT INTO " + log + " (" + collist +
+                      ", _seq, _op, _run_id, _commit_ts, _applied_at) SELECT " + vals +
+                      ", nextval('" + log + "_seq'), '" + op + "', " + run_id +
+                      ", NULL, now() " + from);
+        };
+        append(tvals, "D", "FROM " + target + " t WHERE NOT EXISTS (SELECT 1 FROM " +
+                           staging + " s WHERE " + key_join("t", "s") + ")");
+        if (!changed.empty())
+            append(svals, "U", "FROM " + staging + " s JOIN " + target + " t ON " +
+                               key_join("t", "s") + " WHERE " + changed);
+        append(svals, "I", "FROM " + staging + " s WHERE NOT EXISTS (SELECT 1 FROM " +
+                           target + " t WHERE " + key_join("t", "s") + ")");
     }
+
+    Exec(con, m);
+    Exec(con, "DROP TABLE " + staging);
+    Exec(con, "COMMIT");
+    undo.committed = true;
     return res;
 }
 
@@ -1074,15 +1305,15 @@ CdcState DuckDbBridge::CdcGet(const std::string &target) {
     CdcState s;
     if (r->RowCount() == 0) return s;
     s.exists = true;
-    s.target = r->GetValue(0, 0).ToString();
-    s.source = r->GetValue(1, 0).ToString();
-    s.keys = r->GetValue(2, 0).ToString();
-    s.platform = r->GetValue(3, 0).ToString();
-    s.mode = r->GetValue(4, 0).ToString();
-    auto lt = r->GetValue(5, 0);
+    s.target = r->Collection().GetRows().GetValue(0, 0).ToString();
+    s.source = r->Collection().GetRows().GetValue(1, 0).ToString();
+    s.keys = r->Collection().GetRows().GetValue(2, 0).ToString();
+    s.platform = r->Collection().GetRows().GetValue(3, 0).ToString();
+    s.mode = r->Collection().GetRows().GetValue(4, 0).ToString();
+    auto lt = r->Collection().GetRows().GetValue(5, 0);
     s.log_table = lt.IsNull() ? std::string() : lt.ToString();
-    s.status = r->GetValue(6, 0).ToString();
-    s.position = r->GetValue(7, 0).GetValue<int64_t>();
+    s.status = r->Collection().GetRows().GetValue(6, 0).ToString();
+    s.position = r->Collection().GetRows().GetValue(7, 0).GetValue<int64_t>();
     return s;
 }
 
@@ -1206,11 +1437,11 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
     auto mq = con.Query("SELECT max(\"_seq\") FROM " + staging);
     if (mq->HasError())
         throw std::runtime_error("CDC: staging read failed: " + mq->GetError());
-    if (mq->RowCount() == 0 || mq->GetValue(0, 0).IsNull()) {
+    if (mq->RowCount() == 0 || mq->Collection().GetRows().GetValue(0, 0).IsNull()) {
         Exec(con, "DROP TABLE IF EXISTS " + staging);
         return res;   // applied=false
     }
-    const long long max_seq = mq->GetValue(0, 0).GetValue<int64_t>();
+    const long long max_seq = mq->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>();
 
     // Target + staging column metadata up front: the key match AND the upsert both
     // cast the log's SAP-raw NVARCHAR text to the target column TYPES.
@@ -1223,11 +1454,11 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
     // whether a value still needs parsing.
     std::map<std::string, std::string> stype;
     for (duckdb::idx_t c = 0; c < scols->ColumnCount(); c++)
-        stype[LowerName(scols->names[c])] = scols->types[c].ToString();
+        stype[LowerName(scols->ColumnName(c).GetIdentifierName())] = scols->GetTypes()[c].ToString();
     auto in_staging = [&](const std::string &n) { return stype.count(n) > 0; };
     auto type_of = [&](const std::string &n) -> std::string {
         for (duckdb::idx_t c = 0; c < tcols->ColumnCount(); c++)
-            if (LowerName(tcols->names[c]) == n) return tcols->types[c].ToString();
+            if (LowerName(tcols->ColumnName(c).GetIdentifierName()) == n) return tcols->GetTypes()[c].ToString();
         return "VARCHAR";
     };
 
@@ -1288,11 +1519,10 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
         return cast_to(expr, to);                        // text: parse it
     };
 
-    // Lower-cased key list (DuckDB stores unquoted identifiers lower case).
+    // Lower-cased key list: the lookup key into the type maps. Quoted in SQL.
     std::vector<std::string> kl;
     for (auto &k : keys) kl.push_back(LowerName(k));
-    std::string keycsv;
-    for (size_t i = 0; i < kl.size(); i++) { if (i) keycsv += ","; keycsv += kl[i]; }
+    const std::string keycsv = sqlname::QuoteList(kl);
 
     // Coalesce: the latest staging row per key (highest "_seq" wins). Out-of-order
     // or duplicate sequences resolve deterministically by the window order.
@@ -1327,8 +1557,9 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
         std::string j;
         for (size_t i = 0; i < kl.size(); i++) {
             if (i) j += " AND ";
-            j += a + "." + kl[i] + " = " +
-                 coerce(b + "." + kl[i], src_type(kl[i], from_images), type_of(kl[i]));
+            const std::string k = sqlname::QuoteIdent(kl[i]);
+            j += a + "." + k + " = " +
+                 coerce(b + "." + k, src_type(kl[i], from_images), type_of(kl[i]));
         }
         return j;
     };
@@ -1347,8 +1578,8 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
         if (icols->HasError())
             throw std::runtime_error("CDC: images describe failed: " + icols->GetError());
         for (duckdb::idx_t c = 0; c < icols->ColumnCount(); c++) {
-            iset.insert(LowerName(icols->names[c]));
-            itype[LowerName(icols->names[c])] = icols->types[c].ToString();
+            iset.insert(LowerName(icols->ColumnName(c).GetIdentifierName()));
+            itype[LowerName(icols->ColumnName(c).GetIdentifierName())] = icols->GetTypes()[c].ToString();
         }
     }
 
@@ -1357,7 +1588,7 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
     // upsert == DO NOTHING).
     std::vector<std::string> dcols, dtypes;
     for (duckdb::idx_t c = 0; c < tcols->ColumnCount(); c++) {
-        std::string n = LowerName(tcols->names[c]);
+        std::string n = LowerName(tcols->ColumnName(c).GetIdentifierName());
         // __erpl_* is this engine's own namespace: the keys-mode projection
         // carries the trigger's op and timestamp through as __erpl_op/__erpl_ts,
         // and a source column of that name would make the projection ambiguous
@@ -1367,7 +1598,7 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
                 "CDC: " + target + " has a column named '" + n +
                 "'; __erpl_ is reserved for replication control columns");
         const bool present = keys_mode ? in_images(n) : in_staging(n);
-        if (present) { dcols.push_back(n); dtypes.push_back(tcols->types[c].ToString()); }
+        if (present) { dcols.push_back(n); dtypes.push_back(tcols->GetTypes()[c].ToString()); }
     }
 
     // A target column the images do not carry would be WIPED, not left stale:
@@ -1384,7 +1615,7 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
     if (keys_mode) {
         std::vector<std::string> missing;
         for (duckdb::idx_t c = 0; c < tcols->ColumnCount(); c++) {
-            const std::string n = LowerName(tcols->names[c]);
+            const std::string n = LowerName(tcols->ColumnName(c).GetIdentifierName());
             if (!n.empty() && n[0] == '_') continue;   // engine-owned
             if (std::find(dcols.begin(), dcols.end(), n) == dcols.end()) missing.push_back(n);
         }
@@ -1407,7 +1638,8 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
         std::string on;
         for (size_t i = 0; i < kl.size(); i++) {
             if (i) on += " AND ";
-            on += "img." + kl[i] + " = " + cast_to("n." + kl[i], type_of(kl[i]));
+            const std::string k = sqlname::QuoteIdent(kl[i]);
+            on += "img." + k + " = " + cast_to("n." + k, type_of(kl[i]));
         }
         // The op and the trigger timestamp come from the LOG, not the images --
         // the images are only a source of values. Carried through so the change
@@ -1427,7 +1659,8 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
         std::string on;
         for (size_t i = 0; i < kl.size(); i++) {
             if (i) on += " AND ";
-            on += "img." + kl[i] + " = " + cast_to("c." + kl[i], type_of(kl[i]));
+            const std::string k = sqlname::QuoteIdent(kl[i]);
+            on += "img." + k + " = " + cast_to("c." + k, type_of(kl[i]));
         }
         vanished = "(SELECT c.* FROM " + net_iu + " c WHERE NOT EXISTS ("
                    "SELECT 1 FROM " + images + " img WHERE " + on + "))";
@@ -1446,9 +1679,9 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
             "(SELECT count(*) FROM " + net_iu + " c WHERE EXISTS (SELECT 1 FROM " + target +
               " t WHERE " + dj + ")) AS upd");
         if (cr->HasError()) throw std::runtime_error("CDC: count failed: " + cr->GetError());
-        res.del = cr->GetValue(0, 0).GetValue<int64_t>();
-        res.ins = cr->GetValue(1, 0).GetValue<int64_t>();
-        res.upd = cr->GetValue(2, 0).GetValue<int64_t>();
+        res.del = cr->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>();
+        res.ins = cr->Collection().GetRows().GetValue(1, 0).GetValue<int64_t>();
+        res.upd = cr->Collection().GetRows().GetValue(2, 0).GetValue<int64_t>();
 
         if (keys_mode) {
             // Re-count against the images: a net-I/U key the re-read could not
@@ -1469,9 +1702,9 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
                   target + " t WHERE " + key_join("t", "c", true) + ")) AS upd");
             if (kr->HasError())
                 throw std::runtime_error("CDC: keys-mode count failed: " + kr->GetError());
-            res.del += kr->GetValue(0, 0).GetValue<int64_t>();
-            res.ins = kr->GetValue(1, 0).GetValue<int64_t>();
-            res.upd = kr->GetValue(2, 0).GetValue<int64_t>();
+            res.del += kr->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>();
+            res.ins = kr->Collection().GetRows().GetValue(1, 0).GetValue<int64_t>();
+            res.upd = kr->Collection().GetRows().GetValue(2, 0).GetValue<int64_t>();
         }
     }
 
@@ -1489,11 +1722,12 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
         std::string collist, sellist;
         for (size_t i = 0; i < dcols.size(); i++) {
             if (i) { collist += ","; sellist += ","; }
-            collist += dcols[i];
+            const std::string cn = sqlname::QuoteIdent(dcols[i]);
+            collist += cn;
             // The log delivers every value as SAP-raw text; cast it to the target
             // column type for the insert (keys included, harmless for delete-only).
-            sellist += coerce("c." + dcols[i], src_type(dcols[i], keys_mode), dtypes[i]) +
-                       " AS " + dcols[i];
+            sellist += coerce("c." + cn, src_type(dcols[i], keys_mode), dtypes[i]) +
+                       " AS " + cn;
         }
         del_iu_sql = "DELETE FROM " + target + " t WHERE EXISTS (SELECT 1 FROM " + net_iu +
                      " c WHERE " + key_join("t", "c") + ")";
@@ -1513,7 +1747,7 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
         auto rq = con.Query("SELECT nextval('_erpl_rev_run_seq')");
         if (rq->HasError() || rq->RowCount() == 0)
             throw std::runtime_error("CDC: cannot allocate a run id: " + rq->GetError());
-        run_id = rq->GetValue(0, 0).GetValue<int64_t>();
+        run_id = rq->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>();
     }
 
     std::string log_sql, log_del_sql;
@@ -1527,7 +1761,7 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
                             "WHERE target=" + SqlLit(target) +
                             " AND coalesce(log_enabled,false)");
         const bool want_log = !le->HasError() && le->RowCount() > 0 &&
-                              le->GetValue(0, 0).GetValue<int64_t>() > 0;
+                              le->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>() > 0;
         if (want_log) {
             // The SAME name the watermark path uses. Built by hand here, these
             // diverged for any target whose name is not already a clean
@@ -1545,8 +1779,9 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
                 std::string cl, sl;
                 for (size_t i = 0; i < dcols.size(); ++i) {
                     if (i) { cl += ","; sl += ","; }
-                    cl += dcols[i];
-                    sl += coerce("c." + dcols[i], src_type(dcols[i], keys_mode), dtypes[i]);
+                    const std::string cn = sqlname::QuoteIdent(dcols[i]);
+                    cl += cn;
+                    sl += coerce("c." + cn, src_type(dcols[i], keys_mode), dtypes[i]);
                 }
                 if (!cl.empty()) {
                     const std::string src = keys_mode ? upsert_src : net_iu;
@@ -1554,9 +1789,9 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
                     // actually arrive. These read c."_OP" and c."_TS" in upper
                     // case, while the shadow batch lands in DuckDB lower-cased
                     // -- which every other statement here already assumes
-                    // (net_del filters on c."_op"). A quoted identifier is
-                    // case-sensitive, so the append referenced columns that do
-                    // not exist and failed on every single apply; the failure
+                    // (net_del filters on c."_op"). The append failed on every
+                    // single apply (DuckDB itself ignores case, quoted or not);
+                    // the failure
                     // was then swallowed as "best-effort", so a log-enabled
                     // trigger target wrote nothing and reported success.
                     const std::string op_src = keys_mode ? "c.__erpl_op" : "c.\"_op\"";
@@ -1610,8 +1845,9 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
                     std::string kcl, ksl;
                     for (size_t i = 0; i < kl.size(); ++i) {
                         if (i) { kcl += ","; ksl += ","; }
-                        kcl += kl[i];
-                        ksl += cast_to("c." + kl[i], type_of(kl[i]));
+                        const std::string k = sqlname::QuoteIdent(kl[i]);
+                        kcl += k;
+                        ksl += cast_to("c." + k, type_of(kl[i]));
                     }
                     const std::string dts =
                         in_staging("_ts") ? "(try_strptime(CAST(c.\"_ts\" AS VARCHAR), "

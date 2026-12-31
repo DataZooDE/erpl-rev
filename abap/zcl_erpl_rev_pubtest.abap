@@ -65,6 +65,7 @@ CLASS zcl_erpl_rev_pubtest IMPLEMENTATION.
         " (6) the actual end-user report writing to parquet (stage-then-publish via
         "     Z_ERPL_REV_REPLICATE): SUBMIT it, read its list, and re-read the file.
         SUBMIT z_erpl_rev_replicate
+          WITH p_rfcd   = zcl_erpl_rev_util=>gv_dest
           WITH p_tab    = 'ZWIDE_BSEG'
           WITH p_target = 'pubrun'
           WITH p_where  = lv_where

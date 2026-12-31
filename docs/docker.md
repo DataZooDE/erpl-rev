@@ -29,7 +29,7 @@ docker run -d --name erpl-rev \
   ghcr.io/datazoode/erpl-rev:latest
 ```
 
-Add the DuckDB network server (quack) and publish its port:
+Add the DuckDB network server (quack) and publish its port (the image embeds DuckDB 2.0.1); see [`server.md`](server.md#the-quack-listener-and-its-token):
 
 ```bash
 docker run -d --name erpl-rev \
@@ -47,7 +47,8 @@ Everything is driven by environment variables (CLI flags override them):
 |---------|---------|---------|
 | `ERPL_REV_GWHOST` | `localhost` | SAP gateway host |
 | `ERPL_REV_GWSERV` | `3300` | SAP gateway service (e.g. `sapgw00`) |
-| `ERPL_REV_PROGRAM_ID` | `ERPL_REV` | registered program id (must match `reginfo`) |
+| `ERPL_REV_DESTINATION` | `ERPL_REV` | name of this server; a second one at the same SAP system needs its own |
+| `ERPL_REV_PROGRAM_ID` | the destination | registered program id (must match `reginfo`) |
 | `ERPL_REV_REG_COUNT` | `5` | parallel gateway registrations |
 | `ERPL_REV_DB_PATH` | `/data/erpl-rev.duckdb` | DuckDB file (set `:memory:` for throwaway) |
 | `ERPL_REV_NO_QUACK` / `ERPL_REV_QUACK_LISTEN` / `ERPL_REV_QUACK_TOKEN` | **on**, `quack:localhost`, random | DuckDB network server. It is on by default and bound to loopback; `ERPL_REV_NO_QUACK=1` disables it. `sql` and `sync ls\|show` use it to read the live database. |
@@ -76,7 +77,7 @@ gateway — handy as a post-pull sanity check:
 
 ```bash
 docker run --rm ghcr.io/datazoode/erpl-rev:latest --smoke
-# -> erpl-rev smoke ok: RFC backend erpl-proto 0.0.1 (0.0.1); DuckDB {"v":"v1.5.5"}
+# -> erpl-rev smoke ok: RFC backend erpl-proto 0.0.1 (0.0.1); DuckDB {"v":"v2.0.1"}
 ```
 
 ## Notes
