@@ -671,3 +671,38 @@ TEST_CASE("cdc: IMAGE_IUD and DELETE_ONLY with keys named like SQL words",
               R"({"_op":"D"})" "\n");
     }
 }
+
+TEST_CASE("cdc: a cycle without changes counts as a run", "[bridge][cdc]") {
+    // Without that the target stays the one that waited longest, and two quiet
+    // ones take both slots of the daemon on every tick.
+    DuckDbBridge db;
+    SetupKeysTarget(db);
+    db.Execute("INSERT INTO _erpl_rev_delta_state (target, method, source_from, keys, status, "
+               "last_run_ts, rows_applied) VALUES "
+               "('t','CDC','T','mandt,carrid,fldate','IDLE', now() - INTERVAL 1 DAY, 7)");
+    CHECK_FALSE(db.CdcApply("t", "klog", kKeys, "").applied);
+    CHECK(db.Query("SELECT last_run_ts > now() - INTERVAL 1 MINUTE AS ran, rows_applied AS n, "
+                   "status FROM _erpl_rev_delta_state").rows.at(0) ==
+          R"({"ran":true,"n":0,"status":"IDLE"})");
+}
+
+TEST_CASE("cdc: a cycle without changes does not open a blocked target", "[bridge][cdc]") {
+    DuckDbBridge db;
+    SetupKeysTarget(db);
+    db.Execute("INSERT INTO _erpl_rev_delta_state (target, method, source_from, keys, status) "
+               "VALUES ('t','CDC','T','mandt,carrid,fldate','BLOCKED')");
+    CHECK_FALSE(db.CdcApply("t", "klog", kKeys, "").applied);
+    CHECK(db.Query("SELECT status FROM _erpl_rev_delta_state").rows.at(0) ==
+          R"({"status":"BLOCKED"})");
+}
+
+TEST_CASE("cdc: a cycle without changes says nothing about a WATERMARK run", "[bridge][cdc]") {
+    // Triggers for the deletes beside a WATERMARK target that fails.
+    DuckDbBridge db;
+    SetupKeysTarget(db);
+    db.Execute("INSERT INTO _erpl_rev_delta_state (target, method, source_from, keys, status, fail_count) "
+               "VALUES ('t','WATERMARK','T','mandt,carrid,fldate','ERROR',3)");
+    CHECK_FALSE(db.CdcApply("t", "klog", kKeys, "").applied);
+    CHECK(db.Query("SELECT status, fail_count AS n FROM _erpl_rev_delta_state").rows.at(0) ==
+          R"({"status":"ERROR","n":3})");
+}

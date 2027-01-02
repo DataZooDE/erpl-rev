@@ -1442,6 +1442,14 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
         throw std::runtime_error("CDC: staging read failed: " + mq->GetError());
     if (mq->RowCount() == 0 || mq->Collection().GetRows().GetValue(0, 0).IsNull()) {
         Exec(con, "DROP TABLE IF EXISTS " + staging);
+        // Nothing to do is a run as well. The planner takes the target that waited
+        // longest; without this a quiet one stays that for ever, and two of them
+        // hold both slots on every tick. BLOCKED stays: only a person ends that. A
+        // WATERMARK target with triggers for its deletes has runs of its own.
+        Exec(con, "UPDATE _erpl_rev_cdc SET last_run_ts=now() WHERE target=" + SqlLit(target));
+        Exec(con, "UPDATE _erpl_rev_delta_state SET last_run_ts=now(), rows_applied=0, "
+                  "status='IDLE', fail_count=0, last_error=NULL WHERE target=" +
+                  SqlLit(target) + " AND method='CDC' AND coalesce(status,'') <> 'BLOCKED'");
         return res;   // applied=false
     }
     const long long max_seq = mq->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>();
