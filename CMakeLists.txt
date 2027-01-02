@@ -69,6 +69,7 @@ endif()
 # and standalone erpl_rev_core so the two cannot drift.
 set(ERPL_REV_ENGINE_SOURCES
   src/duckdb_bridge.cpp
+  src/reload_guard.cpp
   src/control_schema.cpp
   src/delta_plan.cpp
   src/load_type.cpp
@@ -418,6 +419,7 @@ endif()
 if(TRUE)  # tests always build; DuckDB is in-tree
   add_executable(erpl_rev_tests
     test/test_duckdb_bridge.cpp
+    test/test_reload_guard.cpp
     test/test_cdc_dialect.cpp
     test/test_sql_name.cpp
     test/test_control_schema.cpp

@@ -285,3 +285,23 @@ TEST_CASE("abap: a second server under one name is always found", "[destination]
         CHECK(Code(a.text).find("iv_rounds") == std::string::npos);
     }
 }
+
+TEST_CASE("abap: a full load looks at the source before it drops its target", "[abap][reload]") {
+    for (const char *name : {"replicate", "replicate_portions", "replicate_native"}) {
+        INFO(name);
+        const std::string body = Method("ZCL_ERPL_REV_UTIL", name);
+        const auto drop = body.find("|DROP TABLE IF EXISTS { iv_target }");
+        const auto look = body.find("check_reload(");
+        REQUIRE(drop != std::string::npos);
+        REQUIRE(look != std::string::npos);
+        CHECK(look < drop);
+    }
+    // Both calls of the server: the limit first, and the count only when there is one.
+    const std::string check = Method("ZCL_ERPL_REV_UTIL", "check_reload");
+    CHECK(Has(check, "'RELOAD_CHECK'"));
+    CHECK(Has(check, "SELECT COUNT(*)"));
+    // The stages of a cycle are empty before each run; their own commit looks at the rows.
+    CHECK(Has(Method("ZCL_ERPL_REV_DELTA", "run_watermark"), "iv_allow_empty = abap_true"));
+    CHECK(Has(Method("ZCL_ERPL_REV_DELTA", "run_snapshot"), "iv_allow_empty = abap_true"));
+    CHECK(Has(Method("ZCL_ERPL_REV_CDC", "run"), "iv_allow_empty = abap_true"));
+}

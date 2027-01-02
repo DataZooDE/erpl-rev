@@ -79,6 +79,25 @@ Upgrade the ABAP objects too (`erpl-rev setup`). They keep the text of a CDS vie
 that is read and refuse triggers on a view. The control database gets a new table,
 `_erpl_rev_source_def` (version 12).
 
+## A read with far fewer rows is refused too
+
+Before, only a read without any row was refused, and only by `SNAPSHOT`, `APE_FULL`
+and the full reload `F`. A user who may see only some rows of a source gets those
+rows and no error, and the run removed the others from the target. `replicate` and
+`mass run` replaced their target with whatever they read.
+
+Now all of them keep the target when the read gives no rows, or less than half of
+the rows in a target of 100 rows or more
+([the rule](delta.md#load-types)).
+
+- **If a target of yours may really shrink that much**, register it with
+  `--allow-empty-reload`. Targets that have the option keep working as before.
+- **If you load smaller and smaller samples into one table** with `replicate`, add
+  `--allow-empty-reload`, or tick **Target may shrink** in the report. With a filter
+  or a row limit only an empty read is refused.
+- `SNAPSHOT`, `APE_FULL` and `F` change with the server. `replicate` and `mass run`
+  need the new ABAP objects as well (`erpl-rev setup`).
+
 ## Several servers at one SAP system
 
 Nothing to do for a single server: names, jobs and triggers stay as they are.

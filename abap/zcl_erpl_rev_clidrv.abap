@@ -211,6 +211,8 @@ CLASS zcl_erpl_rev_clidrv IMPLEMENTATION.
           iv_batch    = COND i( WHEN jint( iv_json = iv_params iv_key = 'batch' ) > 0
                                 THEN jint( iv_json = iv_params iv_key = 'batch' ) ELSE 50000 )
           iv_maxrows  = jint( iv_json = iv_params iv_key = 'maxrows' )
+          iv_allow_empty = xsdbool(
+            jstr( iv_json = iv_params iv_key = 'allow_empty_reload' ) = 'true' )
           iv_truncate = COND abap_bool( WHEN jstr( iv_json = iv_params iv_key = 'truncate' ) = 'false'
                                         THEN abap_false ELSE abap_true ) ).
         ev_error  = ls_r-error.
@@ -411,6 +413,8 @@ CLASS zcl_erpl_rev_clidrv IMPLEMENTATION.
               iv_target   = lv_mt
               it_portions = lt_port
               iv_recreate = abap_true
+              iv_allow_empty = xsdbool(
+                jstr( iv_json = iv_params iv_key = 'allow_empty_reload' ) = 'true' )
               iv_columns  = ``
               iv_init     = ``
               iv_batch    = 0

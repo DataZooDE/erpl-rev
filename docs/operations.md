@@ -62,9 +62,10 @@ erpl-rev sync set-wm sales --wm-value 20260101000000   # re-deliver a window
 `set-wm` records a run of its own. A watermark that moved with no record of who
 moved it is the hardest kind of replication question to answer later.
 
-**A reload will not empty a target by accident**: an `F`, `SNAPSHOT` or `APE_FULL` run
-whose read produced no rows is refused rather than deleting a replica because a filter matched nothing. Set
-`allow_empty_reload` when the source really has been emptied — the reasoning is in
+**A reload will not empty a target by accident**: a `replicate`, a `mass run` and an
+`F`, `SNAPSHOT` or `APE_FULL` run whose read gave no rows, or less than half of what the
+target holds, is refused, because a wrong filter or a missing right looks the same. Use
+`--allow-empty-reload` when the source really shrank — the rule is in
 [`delta.md`](delta.md).
 
 ## Checking the data
@@ -234,7 +235,7 @@ The release gate and the full test lanes are in [`testing.md`](testing.md).
 | Target never runs | `status = BLOCKED` | the registration cannot run; fix it and re-register |
 | Target runs, no rows | cadence is `manual`, or nothing changed | `sync run <target>` to force one |
 | `parked_until` set | repeated failures | read `last_error`, fix, then `sync unpark` |
-| Reload or snapshot refused | the source gave no rows while the target holds some | check the source filter; set `allow_empty_reload` if the source really is empty |
+| Reload, snapshot or `replicate` refused | the source gave no rows, or less than half of what the target holds | check the source filter, the client and the rights of the SAP user; allow it with `--allow-empty-reload` if the source really shrank |
 | Subscriber sees nothing | the target has no change log | register with `--log`; the log starts at the next cycle |
 | `cdc status` INCONSISTENT | a trigger is missing or invalid | `cdc repair --target T` — the position survives |
 | Validation FAILED | the replica diverged | the run names the first mismatching row; repair with `--load-type F` |

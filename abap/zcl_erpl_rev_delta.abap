@@ -1086,6 +1086,7 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
         iv_truncate = abap_true
         iv_where    = lv_where
         iv_record   = abap_false      " the cycle is recorded by run() as one DELTA row
+        iv_allow_empty = abap_true    " a stage; the commit compares it with the target
         " No primary key on the stage. Building one is right for a full load,
         " whose target keeps the index for the rest of its life; a delta stage is
         " created, read exactly once by the merge, and dropped. Measured by
@@ -1289,6 +1290,7 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
             iv_target   = lv_stg
             iv_part_col = lv_pcol
             iv_jobs     = ls_par-jobs
+            iv_allow_empty = abap_true    " a stage; the merge compares it with the target
             iv_record   = abap_false ).   " staging reload; the cycle is one DELTA row
     ENDIF.
     " Serial reload when not parallel, or as a safe fallback if the parallel reload
@@ -1298,6 +1300,7 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
             iv_tab      = is_state-source_from
             iv_target   = lv_stg
             iv_truncate = abap_true
+            iv_allow_empty = abap_true
             iv_record   = abap_false ).
     ENDIF.
     IF r-error IS NOT INITIAL. rs-error = r-error. RETURN. ENDIF.

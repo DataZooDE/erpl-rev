@@ -160,7 +160,7 @@ only the fields you pass. The flags map one-to-one onto the registry:
 | `--safety-secs` | `safety_secs` | overlap re-read, against late commits |
 | `--log` / `--no-log` | `log_enabled` | keep a per-target change log |
 | `--load-type-default` | `load_type_default` | `D`, `I`, `L` or `F` |
-| `--allow-empty-reload` | `allow_empty_reload` | let a read with no rows empty the target (`SNAPSHOT`, `APE_FULL`, `F`) |
+| `--allow-empty-reload` | `allow_empty_reload` | let a read with no rows, or far fewer than before, replace the target (`SNAPSHOT`, `APE_FULL`, `F`, `replicate`) |
 | `--subscriber-process` | `subscriber_process` | APE only: SAP-side subscription name |
 | `--chunk-size` | `chunk_size` | APE only: engine handover size (default 20000) |
 | `--wireformat` | `wireformat` | APE only: engine wire-format string |
@@ -450,11 +450,14 @@ intact rather than an emptied table.
 **A reload will not empty a target by accident.** The reader creates its staging
 table before it selects anything, so an empty stage is what BOTH a genuinely
 empty source and a mistyped filter, a wrong client or a bad `extra` predicate
-look like. The rule is therefore three-way:
+look like. A right for only some rows looks the same again: SAP returns those rows and
+no error. The rule is therefore:
 
 | staged | target | what happens |
 |---|---|---|
-| rows | anything | the target is replaced by the staged rows |
+| rows | fewer than 100 rows | the target is replaced by the staged rows |
+| at least half as many rows as the target | 100 rows or more | the target is replaced by the staged rows |
+| less than half as many rows | 100 rows or more | **refused**, naming the target and both row counts |
 | no stage at all | anything | no truncate: the read produced nothing, which is also what a short read looks like |
 | empty stage | empty | truncate — nothing to lose |
 | empty stage | not empty | **refused**, naming the target and its row count |
@@ -468,16 +471,25 @@ erpl-rev sync create <target> --allow-empty-reload ...   # at registration
 ```
 
 **`SNAPSHOT` and `APE_FULL` follow the same rule.** A run whose source gave no
-rows, against a target that holds rows, fails and leaves the target as it was.
-The first load of an empty source works. If your source is really empty at times,
+rows, or less than half of what the target holds, fails and leaves the target as
+it was. Only the numbers count: a table that is worked off and filled again may
+have other rows each time. The first load of an empty source works. If your source
+really loses most of its rows at times,
 for example a table that is worked off to nothing, register the target with
 `--allow-empty-reload`. `sync create` is create-or-update: run it again with the
 options you used before and add the flag. Give `--cadence` again too, or it
 falls back to `nightly`.
 
-This rule is about runs of a target. A full load with `replicate` still replaces
-its target with what it reads, also when that is nothing. `mass run` stops with
-"has no rows to load" before it touches the target.
+**`replicate` and `mass run` ask before they drop their target.** They count the
+source with the filter of this load. With `--where`, `--cds-params` or `--maxrows`
+only a load that gives no rows is refused, because another filter may well give
+fewer. To replace the target all the same, add `--allow-empty-reload` (in the report:
+**Target may shrink**). A target that is registered with the option does not need
+it. The count is made only when the target holds rows.
+
+**What this does not catch.** A right, or a filter, that hides less than half of the
+rows looks like a normal change, and the hidden rows leave the target. Compare with
+[`sync validate`](operations.md) after a change of rights.
 
 ### The quiet cycle
 

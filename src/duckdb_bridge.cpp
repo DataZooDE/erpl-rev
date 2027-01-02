@@ -8,6 +8,7 @@
 #include <set>
 #include "payload.hpp"
 #include "json_util.hpp"
+#include "reload_guard.hpp"
 #include "sxml_binary.hpp"
 
 #include <chrono>
@@ -1226,14 +1227,16 @@ SnapshotResult DuckDbBridge::SnapshotMerge(const std::string &target,
         res.del = cr->Collection().GetRows().GetValue(2, 0).GetValue<int64_t>();
     }
 
-    // No rows at all, against a target that has some: the same rule as for a
-    // full reload (cycle.cpp). A wrong filter or a missing right reads like an
-    // empty source, and a delete cannot be taken back.
-    if (res.ins + res.upd == 0 && res.del > 0 && !allow_empty)
+    // No rows, or far fewer than the target has: the same rule as for a full
+    // reload (cycle.cpp). A wrong filter or a missing right reads like a source
+    // that lost its rows, and a delete cannot be taken back. Numbers of rows,
+    // not keys: a table that is worked off and filled again loses nothing.
+    const long long held = res.upd + res.del, read = res.ins + res.upd;
+    if (!allow_empty && reload::Refused(held, read, false))
         throw std::runtime_error(
-            "snapshot: the source gave no rows while target " + target + " holds " +
-            std::to_string(res.del) + "; the target was not changed. If the source really "
-            "is empty, register the target with --allow-empty-reload and run it again.");
+            "snapshot: " + reload::Message(target, held, read,
+                                           "register the target with --allow-empty-reload and "
+                                           "run it again."));
 
     // Reconcile the full snapshot onto the target with one native MERGE INTO:
     // update matched keys, insert new keys, delete target keys absent from the

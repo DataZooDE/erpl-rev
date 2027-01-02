@@ -541,6 +541,7 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
           iv_truncate = abap_true
           iv_where    = lv_where
           iv_record   = abap_false
+          iv_allow_empty = abap_true      " a stage
           iv_drift_target = iv_target ).
         IF li-error IS NOT INITIAL. rs-error = li-error. RETURN. ENDIF.
       ENDIF.

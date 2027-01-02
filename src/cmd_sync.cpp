@@ -120,7 +120,7 @@ std::string UnknownFlag(const std::vector<std::string> &args, const std::string 
         {"--partition-by", true}, {"--target-kind", true}, {"--batch", true},
         {"--maxrows", true},      {"--jobs", true},       {"--wait", true},
         {"--parallel", false},    {"--no-verify", false}, {"--no-truncate", false},
-        {"--detach", false},
+        {"--detach", false},      {"--allow-empty-reload", false},
     };
     static const Spec kSyncCreate[] = {
         {"--method", true},   {"--source", true},  {"--keys", true},
@@ -153,6 +153,7 @@ std::string UnknownFlag(const std::vector<std::string> &args, const std::string 
                                         {"--target", true}, {"--source", true},
                                         {"--limit-mb", true}, {"--time-unit", true},
                                         {"--part-col", true},
+                                        {"--allow-empty-reload", false},
                                         {"--jobs", true}, {"--server-group", true} };
     static const Spec kCdc[]        = { {"--target", true}, {"--all", false},
                                         {"--mode", true}, {"--reconcile", false} };
@@ -1024,6 +1025,7 @@ int RunMass(Options o) {
     if (sub != "run") {
         std::fprintf(stderr, "erpl-rev mass run --target T --source S --part-col C "
                              "[--split STRATEGY]\n"
+                             "  [--allow-empty-reload]\n"
                              "  STRATEGY is records (default), size, time, fiscal, list or key.\n");
         return 2;
     }
@@ -1040,7 +1042,8 @@ int RunMass(Options o) {
         {"part_col", Field(o, "--part-col")},
         {"limit_rows", Field(o, "--limit-rows", "100000")},
         {"limit_mb", Field(o, "--limit-mb")},
-        {"time_unit", Field(o, "--time-unit")}}));
+        {"time_unit", Field(o, "--time-unit")},
+        {"allow_empty_reload", HasFlag(o, "--allow-empty-reload") ? "true" : "false"}}));
 }
 
 int RunCdc(Options o) {
@@ -1156,6 +1159,7 @@ int RunReplicate(Options o) {
         if (a == "--parallel")  p.parallel = true;
         if (a == "--no-verify") p.verify = false;
         if (a == "--no-truncate") p.truncate = false;
+        if (a == "--allow-empty-reload") p.allow_empty = true;
     }
     if (p.table.empty()) {
         std::fprintf(stderr, "erpl-rev replicate: --table is required.\n");
@@ -1176,7 +1180,8 @@ int RunReplicate(Options o) {
                 {"where", p.where}, {"cds_params", p.cds_params}, {"init", p.init},
                 {"mode", p.mode}, {"batch", std::to_string(p.batch)},
                 {"maxrows", std::to_string(p.maxrows)},
-                {"truncate", p.truncate ? "true" : "false"}});
+                {"truncate", p.truncate ? "true" : "false"},
+                {"allow_empty_reload", p.allow_empty ? "true" : "false"}});
             // The driver runs replicate synchronously inside the classrun, which
             // is fine for the common case; --detach and the background-job path
             // remain available through the codegen route for very long loads.

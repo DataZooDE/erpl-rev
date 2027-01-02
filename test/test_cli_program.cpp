@@ -315,4 +315,24 @@ TEST_CASE("program: a refused start does not hide what the periodic job did",
     CHECK_THAT(d.run.out, ContainsSubstring("rows=7"));
     CHECK_THAT(d.row, ContainsSubstring(R"("status":"DONE")"));
 }
+
+TEST_CASE("program: a load says when its target may shrink", "[program][reload]") {
+    for (const bool allowed : {false, true}) {
+        for (std::vector<std::string> args : std::vector<std::vector<std::string>>{
+                 {"replicate", "--table", "T006"},
+                 {"mass", "run", "--target", "t", "--source", "T006", "--part-col", "MANDT"}}) {
+            Home h;
+            const auto file = h.File("q.duckdb", "ERPL_REV");
+            if (allowed) args.push_back("--allow-empty-reload");
+            args.insert(args.end(), {"--yes", "--queue-only", "--db", file});
+            const Run r = h.Program(args);
+            INFO(r.out);
+            CHECK(r.code == 3);   // queued, not run
+            erpl_rev::DuckDbBridge db(file);
+            const auto row = db.Query("SELECT params FROM _erpl_rev_cli_cmd").rows.at(0);
+            CHECK_THAT(row, ContainsSubstring(std::string("allow_empty_reload\\\":\\\"") +
+                                              (allowed ? "true" : "false")));
+        }
+    }
+}
 #endif

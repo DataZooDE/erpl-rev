@@ -27,6 +27,7 @@ struct ReplicateParams {
     bool truncate = true;
     bool verify = true;
     bool parallel = false;
+    bool allow_empty = false;        // the target may lose most of its rows
     std::string part_col;
     long long jobs = 0;
     std::string target_kind = "duckdb";   // duckdb | parquet | table

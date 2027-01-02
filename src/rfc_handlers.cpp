@@ -20,6 +20,7 @@
 #include "split_planner.hpp"
 #include "validation.hpp"
 #include "json_util.hpp"
+#include "reload_guard.hpp"
 #include "logging.hpp"
 #include "erpl_rev_telemetry.hpp"
 
@@ -1394,6 +1395,11 @@ extern "C" RFC_RC SAP_API ZPlanImpl(RFC_CONNECTION_HANDLE,
             }
             plan = "{\"wm_from\":" + json::QuoteString(from) + ",\"wm_to\":" +
                    json::QuoteString(to) + "}";
+        } else if (action == "RELOAD_CHECK") {
+            // A full load asks before it drops its target: see reload_guard.hpp.
+            const auto rows = JsonField(params, "rows");
+            plan = reload::Check(con, target, JsonField(params, "filtered") == "true",
+                                 rows.empty() ? -1 : std::atoll(rows.c_str()));
         } else if (action == "PREVIEW") {
             // The first rows of a target, read through the SAME path a
             // subscriber reads -- the transform view when one is registered, the
@@ -1422,7 +1428,7 @@ extern "C" RFC_RC SAP_API ZPlanImpl(RFC_CONNECTION_HANDLE,
             throw std::runtime_error(
                 "unknown plan action '" + action +
                 "'. Known: BEGIN_CYCLE, CYCLE_COMMIT, TICK, CDC_APPLY, DRIFT, SUBS, "
-                "RETAIN, SET_WM, PREVIEW, CDC_PROBE, CDC_STATUS, CDC_REPAIR, SPLIT, VALIDATE, UNPARK.");
+                "RETAIN, SET_WM, RELOAD_CHECK, PREVIEW, CDC_PROBE, CDC_STATUS, CDC_REPAIR, SPLIT, VALIDATE, UNPARK.");
         }
 
         SetString(funcHandle, "EV_PLAN", plan);
