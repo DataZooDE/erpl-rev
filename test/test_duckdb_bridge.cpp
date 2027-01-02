@@ -1572,3 +1572,19 @@ TEST_CASE("SnapshotMerge: other rows in the same number are no loss", "[bridge][
     CHECK(r.ins == 200);
     CHECK(r.del == 200);
 }
+
+TEST_CASE("Ingest: rows for a delta cycle keep the lease of their own run", "[bridge][edge]") {
+    // A first load of a WATERMARK target may read for longer than the lease lasts.
+    DuckDbBridge db;
+    db.Execute("INSERT INTO _erpl_rev_delta_state (target, method, source_from, keys, status, "
+               "lease_ts, active_run_id) VALUES "
+               "('Mine','WATERMARK','SRC','id','RUNNING', now() - INTERVAL 500 SECOND, 41), "
+               "('taken','WATERMARK','SRC','id','RUNNING', now() - INTERVAL 500 SECOND, 43)");
+    // Run 42 lost `taken` to run 43 and must not hold the lease for it.
+    for (const char *t : {"Mine__stg_41", "taken__stg_42", "x__stg_", "x__stg_abc"})
+        db.Ingest(t, "[{\"id\":1}]", IngestMode::Insert, {}, "", "",
+                  std::string("CREATE TABLE ") + t + "(id INTEGER)");
+    CHECK(db.Query("SELECT target FROM _erpl_rev_delta_state "
+                   "WHERE lease_ts > now() - INTERVAL 60 SECOND").rows ==
+          std::vector<std::string>{"{\"target\":\"Mine\"}"});
+}

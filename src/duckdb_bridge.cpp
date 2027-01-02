@@ -800,6 +800,9 @@ std::string BuildInsert(const std::string &target,
 
 } // namespace
 
+// The stage of a WATERMARK cycle, `<target>__stg_<run>`, is the same case: its
+// first load reads the whole table. It holds the lease for its own run only.
+//
 // A full reload (SNAPSHOT) reads into `<target>__snap` for as long as the table
 // takes, and the lease of its target lasts 600 s. A second run that finds it
 // expired creates the same stage again under the first one, and the first merges
@@ -807,13 +810,19 @@ std::string BuildInsert(const std::string &target,
 // also those of its parallel workers. Once a minute is enough. If two packages
 // renew it at once, one of them fails, and that is as good.
 static void KeepLease(duckdb::Connection &con, const std::string &staging) {
-    static const std::string suffix = "__snap";
-    if (staging.size() <= suffix.size() ||
-        LowerName(staging.substr(staging.size() - suffix.size())) != suffix)
-        return;
-    con.Query("UPDATE _erpl_rev_delta_state SET lease_ts = now() WHERE lower(target) = lower(" +
-              SqlLit(staging.substr(0, staging.size() - suffix.size())) +
-              ") AND status = 'RUNNING' AND lease_ts < now() - INTERVAL 60 SECOND");
+    const std::string name = LowerName(staging);
+    std::string::size_type end = name.size() > 6 ? name.size() - 6 : 0;
+    std::string of_run;
+    if (!end || name.compare(end, 6, "__snap") != 0) {
+        end = name.rfind("__stg_");
+        if (end == std::string::npos || end == 0) return;
+        const std::string run = name.substr(end + 6);
+        if (run.empty() || run.find_first_not_of("0123456789") != std::string::npos) return;
+        of_run = " AND CAST(active_run_id AS VARCHAR) = '" + run + "'";
+    }
+    con.Query("UPDATE _erpl_rev_delta_state SET lease_ts = now() WHERE lower(target) = " +
+              SqlLit(name.substr(0, end)) + of_run +
+              " AND status = 'RUNNING' AND lease_ts < now() - INTERVAL 60 SECOND");
 }
 
 long long DuckDbBridge::Ingest(const std::string &target,
