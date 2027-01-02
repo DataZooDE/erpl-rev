@@ -273,10 +273,36 @@ ABAPDEST
   drop_class zcl_erpl_e2e_dest
   return $rc
 }
+# The subscription of the APE_DELTA suites stays in SAP between cycles. A run with a
+# new database that found the one of an earlier run would get only what came since.
+erase_subscription() {
+  run_class ZCL_ERPL_E2E_SUBS <<ABAPSUBS
+CLASS zcl_erpl_e2e_subs DEFINITION PUBLIC FINAL CREATE PUBLIC.
+  PUBLIC SECTION.
+    INTERFACES if_oo_adt_classrun.
+ENDCLASS.
+CLASS zcl_erpl_e2e_subs IMPLEMENTATION.
+  METHOD if_oo_adt_classrun~main.
+    DATA(lv_no) = zcl_erpl_rev_util=>use_destination( '$DEST' ).
+    IF lv_no IS INITIAL.
+      lv_no = zcl_erpl_rev_ape=>drop_subscription(
+        iv_cds = 'ZERPL_APE_D' iv_sub = zcl_erpl_rev_delta=>ape_sub_name( 'ERPLREV99' ) ).
+    ENDIF.
+    out->write( lv_no ).
+  ENDMETHOD.
+ENDCLASS.
+ABAPSUBS
+  drop_class zcl_erpl_e2e_subs
+}
 MADE_DEST=""
+MADE_SUB=""
 cleanup() {
   trap - EXIT
   srv_kill; SRV=""
+  if [ -n "$MADE_SUB" ]; then
+    erase_subscription | grep -qE 'no live subscription|erase confirmed' \
+      || echo "WARNING: the subscription ERPLREV99 of $DEST may be left in SAP (DHAPE_SUBSCR)" >&2
+  fi
   drop_class zcl_erpl_e2e_run
   if [ -n "$MADE_DEST" ]; then
     destination drop | grep -q 'DEST GONE' \
@@ -410,6 +436,11 @@ suite() {  # NAME CLASS file marker-prefix min-pass tag description
   if [ -n "$ONLY" ] && ! printf '%s %s' "$name" "$tag" | grep -qiE "$ONLY"; then return 0; fi
   if [ -n "$SKIP" ] &&   printf '%s %s' "$name" "$tag" | grep -qiE "$SKIP";  then
     echo "== $name (skipped) =="; return 0
+  fi
+  if [ "$name" = apedlta ]; then
+    OUT="$(erase_subscription)"
+    grep -qE 'no live subscription|erase confirmed' <<<"$OUT" || fail "an earlier subscription: $OUT"
+    MADE_SUB=1
   fi
   echo "== $name =="
   [ -n "$desc" ] && echo "   $desc"
