@@ -396,7 +396,9 @@ void CompareObjects(const adt::Conn &conn, Diagnosis &d) {
                 if (name == "ZCL_ERPL_REV_DIAG") d.release = ReleaseOf(source);
                 // After a first activation that failed, SAP gives an empty class as the
                 // active source. That is no other version of ours.
-                if (name == kEngineClass && source.find("METHOD") == std::string::npos)
+                std::string lower = source;
+                for (char &c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (name == kEngineClass && lower.find("endmethod") == std::string::npos)
                     d.missing.push_back(name);
                 else if (!SameSource(a.name, std::string(a.text), source))
                     d.differ.push_back(name);

@@ -437,7 +437,8 @@ CLASS zcl_erpl_rev_ape IMPLEMENTATION.
     " The reader admin graph returns {"subscriptions":[{subscriptionID,
     " field1 (CDS), field2 (mode), description (name), ...}]} on its string
     " outport. Chunks are concatenated whole before parsing, so a payload
-    " split across packages still parses. Without any subscription it is {}.
+    " split across packages still parses. Without any subscription the
+    " list is there and empty.
     CLEAR: ev_id, ev_error.
     DATA(lv_json) =
       `{"Attributes":{"graphid":"erpl_rev_subs","protocol":"v6",` &&
@@ -479,8 +480,11 @@ CLASS zcl_erpl_rev_ape IMPLEMENTATION.
           IF ev_error IS NOT INITIAL. EXIT. ENDIF.
           WAIT UP TO 1 SECONDS.
         ENDDO.
-        IF ev_error IS INITIAL AND lv_payload NS '{'.
-          ev_error = 'SAP did not list its subscriptions: no answer'.
+        " A list that is absent or cut off is not an empty one.
+        FIND ALL OCCURRENCES OF '{' IN lv_payload MATCH COUNT DATA(lv_opened).
+        FIND ALL OCCURRENCES OF '}' IN lv_payload MATCH COUNT DATA(lv_closed).
+        IF ev_error IS INITIAL AND ( lv_payload NS '"subscriptions"' OR lv_opened <> lv_closed ).
+          ev_error = |SAP did not list its subscriptions: { strlen( lv_payload ) } characters came|.
         ENDIF.
         TYPES: BEGIN OF ty_sub,
                  subscriptionid TYPE string,

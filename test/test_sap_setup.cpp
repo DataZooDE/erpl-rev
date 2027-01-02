@@ -1103,6 +1103,11 @@ TEST_CASE("an engine class that was never active counts as missing", "[setup][ap
     INFO(r.out);
     CHECK_THAT(r.out, ContainsSubstring("1 missing: ZCL_ERPL_REV_APE") &&
                           !ContainsSubstring("of another version"));
+    // A working class that somebody formatted in lower case is not an empty one.
+    sap.Has("ZCL_ERPL_REV_APE", "class zcl_erpl_rev_ape implementation.\n  method run.\n  endmethod.\nendclass.");
+    r = Call(RunDoctor, sap.Args());
+    CHECK_THAT(r.out, ContainsSubstring("1 of another version: ZCL_ERPL_REV_APE"));
+    sap.Has("ZCL_ERPL_REV_APE", "class ZCL_ERPL_REV_APE definition.\nENDCLASS.");
     // It keeps nobody from a server of their own; another missing object does.
     Options o = DefaultOptions();
     o.destination = o.program_id = "ERPL_REV_QA";

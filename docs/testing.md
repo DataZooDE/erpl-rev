@@ -16,9 +16,9 @@ make e2e-perf    # the measured numbers behind docs/perf-results.md
 **The run has a server name of its own**, `ERPL_REV_E2E`, so an erpl-rev server that
 somebody uses at the same SAP system can stay as it is. The destination is created for
 the run and removed at the end. Choose another name with
-`ERPL_REV_E2E_DESTINATION=ERPL_REV_<name>`, as two runs at the same time must, or `ERPL_REV` for the default one. The ABAP
-classes are shared by all servers: deploy those of your tree first
-(`scripts/deploy-abap.sh`), and tell whoever uses the system.
+`ERPL_REV_E2E_DESTINATION=ERPL_REV_<name>`, or `ERPL_REV` for the default one. All
+servers and all runs share the ABAP classes. So run one at a time, deploy the classes
+of your tree first (`scripts/deploy-abap.sh`), and tell whoever uses the system.
 
 CI does **not** run a sanitized build. When a symptom looks like memory rather than
 logic — a hang with no query behind it, a value that is wrong in a way no branch

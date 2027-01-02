@@ -524,15 +524,15 @@ suite ape ZCL_ERPL_REV_APETEST abap/zcl_erpl_rev_apetest.abap APE 14 "" \
 
 # The DELTA cycle, the spill, the stale graph, the drop and 100k rows. Minutes each,
 # because the engine prepares a subscription in background jobs of its own.
-suite apedlta ZCL_ERPL_REV_APEDLTA abap/zcl_erpl_rev_apedlta.abap APEDLTA 1 "@soak" \
+suite apedlta ZCL_ERPL_REV_APEDLTA abap/zcl_erpl_rev_apedlta.abap APEDLTA 12 "@soak" \
   "APE_DELTA: a first cycle, then changes, then nothing new"
-suite apedltb ZCL_ERPL_REV_APEDLTB abap/zcl_erpl_rev_apedltb.abap APEDLTB 1 "@soak" \
+suite apedltb ZCL_ERPL_REV_APEDLTB abap/zcl_erpl_rev_apedltb.abap APEDLTB 16 "@soak" \
   "APE_DELTA: changes between two cycles arrive, also after a lost one"
-suite apedltc ZCL_ERPL_REV_APEDLTC abap/zcl_erpl_rev_apedltc.abap APEDLTC 1 "@soak" \
+suite apedltc ZCL_ERPL_REV_APEDLTC abap/zcl_erpl_rev_apedltc.abap APEDLTC 28 "@soak" \
   "APE_DELTA: replay of the spill, a stale graph, drop erases the subscription"
-suite apedltn ZCL_ERPL_REV_APEDLTN abap/zcl_erpl_rev_apedltn.abap APEDLTN 1 "@soak" \
+suite apedltn ZCL_ERPL_REV_APEDLTN abap/zcl_erpl_rev_apedltn.abap APEDLTN 22 "@soak" \
   "APE: refusals, and a target with some columns only"
-suite apedltv ZCL_ERPL_REV_APEDLTV abap/zcl_erpl_rev_apedltv.abap APEDLTV 1 "@soak" \
+suite apedltv ZCL_ERPL_REV_APEDLTV abap/zcl_erpl_rev_apedltv.abap APEDLTV 13 "@soak" \
   "APE_FULL: 100,000 rows"
 
 suite repl ZCL_ERPL_REV_REPLTEST abap/zcl_erpl_rev_repltest.abap REPL 10 "" \
