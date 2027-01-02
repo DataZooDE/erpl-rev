@@ -66,6 +66,11 @@ CLASS zcl_erpl_rev_cdctest IMPLEMENTATION.
       iv_target = 'cdc_wm' iv_source = 'ZDELTA_WM' iv_keys = 'CLIENT,ID' iv_mode = 'DELETE_ONLY' ).
     ok( cond = xsdbool( lv_p2 CS 'already captures' )
         what = 'CDC provision of a live target is refused' detail = lv_p2 ).
+    " On purpose: new triggers and a new log, and the cycle below reads them.
+    lv_p2 = zcl_erpl_rev_cdc=>provision(
+      iv_target = 'cdc_wm' iv_source = 'ZDELTA_WM' iv_keys = 'CLIENT,ID' iv_mode = 'DELETE_ONLY'
+      iv_replace = abap_true ).
+    ok( cond = xsdbool( lv_p2 IS INITIAL ) what = 'CDC provision replaces a live target' detail = lv_p2 ).
 
     " Physically delete two rows -> the AFTER DELETE trigger logs them.
     zcl_erpl_rev_deltadrv=>delete_wm( '0000000003' ).

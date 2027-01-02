@@ -33,6 +33,9 @@ struct SplitRequest {
     // The column is a number (INT, DEC), not digits in a text (NUMC, CHAR): its
     // literals have no quotes and no leading zeros, and may be negative.
     bool part_numeric = false;
+    // The column is a date (DATS): the cuts have to be days of the calendar,
+    // because ABAP refuses a literal such as '20271399'.
+    bool part_date = false;
     std::string user_where;
 
     // Records / Size

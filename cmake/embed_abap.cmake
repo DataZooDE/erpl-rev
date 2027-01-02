@@ -63,6 +63,8 @@ function(erpl_generate_abap_assets OUT_VAR)
                 "cmake/embed_abap.cmake is out of step with abap/ -- fix one or the other; "
                 "shipping a binary whose setup silently omits an object is worse than not building.")
         endif()
+        # A changed source has to reach the program without a fresh configure.
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_path}")
         file(READ "${_path}" _text)
         if(_text MATCHES "\\)ERPLABAP\"")
             message(FATAL_ERROR

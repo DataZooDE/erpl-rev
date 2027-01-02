@@ -323,6 +323,8 @@ TEST_CASE("abap: a parallel load knows a number column", "[abap]") {
     CHECK(Has(body, "is_number( "));
     CHECK(Has(body, "BETWEEN { lv_los } AND { lv_his }"));
     CHECK(Has(Method("ZCL_ERPL_REV_CLIDRV", "execute"), R"("part_numeric":true)"));
+    CHECK(Has(Method("ZCL_ERPL_REV_CLIDRV", "execute"), R"("part_date":true)"));
+    CHECK(Has(body, "'DATS'"));
 }
 
 TEST_CASE("abap: a mass run compares what it loaded with the source", "[abap][driver]") {

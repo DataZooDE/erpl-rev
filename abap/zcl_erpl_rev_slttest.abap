@@ -228,13 +228,14 @@ CLASS zcl_erpl_rev_slttest IMPLEMENTATION.
     " 11) A LOAD DOES NOT EMPTY ITS TARGET: few rows, no rows, and  "
     "     the same load when it is allowed.                         "
     " ============================================================ "
-    zcl_erpl_rev_util=>query( `CREATE OR REPLACE TABLE slt_keep AS SELECT range AS i FROM range(1000000)` ).
+    zcl_erpl_rev_util=>query( `CREATE OR REPLACE TABLE slt_keep AS SELECT a.* FROM slt_async a, range(10)` ).
+    DATA(lv_kept) = 10 * lv_sfall.
     DATA(rk) = zcl_erpl_rev_util=>replicate( iv_tab = 'SFLIGHT' iv_target = 'slt_keep' ).
-    ok( cond = xsdbool( rk-error CS 'slt_keep holds 1000000' ) what = 'keep_few_refused' detail = rk-error ).
+    ok( cond = xsdbool( rk-error CS |slt_keep holds { lv_kept }| ) what = 'keep_few_refused' detail = rk-error ).
     rk = zcl_erpl_rev_util=>replicate( iv_tab = 'SFLIGHT' iv_target = 'slt_keep'
                                        iv_where = `CARRID = '??'` ).
     ok( cond = xsdbool( rk-error CS 'gave no rows' ) what = 'keep_none_refused' detail = rk-error ).
-    ok( cond = xsdbool( row_count( 'slt_keep' ) = 1000000 )
+    ok( cond = xsdbool( row_count( 'slt_keep' ) = lv_kept )
         what = 'keep_untouched' detail = |duck={ row_count( 'slt_keep' ) }| ).
     rk = zcl_erpl_rev_util=>replicate( iv_tab = 'SFLIGHT' iv_target = 'slt_keep'
                                        iv_allow_empty = abap_true ).

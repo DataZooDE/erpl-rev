@@ -300,6 +300,17 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
                 iv_params TYPE string DEFAULT ''
       RETURNING VALUE(rv) TYPE string.
 
+    "! Smallest and largest value of a column at the source, as text: a negative
+    "! number with its sign in front, a date as YYYYMMDD.
+    CLASS-METHODS col_bounds
+      IMPORTING iv_tab    TYPE csequence
+                iv_col    TYPE csequence
+                iv_where  TYPE csequence DEFAULT ''
+                iv_params TYPE string DEFAULT ''
+      EXPORTING ev_min    TYPE string
+                ev_max    TYPE string
+                ev_error  TYPE string.
+
     "! Auto-pick the best partition column for replicate_parallel from a field
     "! list (describe_table-fields): a numeric column whose zero-padded values
     "! range-partition correctly — NUMC / INT1/2/4/8 / DEC(.,0), never CLNT.
@@ -1171,6 +1182,30 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     ENDLOOP.
   ENDMETHOD.
 
+  METHOD col_bounds.
+    " The variables have the type of the column: SAP moves a whole number into no text.
+    DATA: lr_min TYPE REF TO data, lr_max TYPE REF TO data, lt_w TYPE string_table.
+    FIELD-SYMBOLS: <lv_min> TYPE simple, <lv_max> TYPE simple.
+    CLEAR: ev_min, ev_max, ev_error.
+    DATA(lv_col) = to_upper( CONV string( iv_col ) ).
+    DATA(lv_type) = |{ to_upper( CONV string( iv_tab ) ) }-{ lv_col }|.
+    DATA(lv_from) = source_from( iv_tab = iv_tab iv_params = iv_params ).
+    DATA(lv_sel) = |MIN( { lv_col } ), MAX( { lv_col } )|.
+    IF iv_where IS NOT INITIAL. APPEND iv_where TO lt_w. ENDIF.
+    TRY.
+        CREATE DATA lr_min TYPE (lv_type).
+        CREATE DATA lr_max TYPE (lv_type).
+        ASSIGN lr_min->* TO <lv_min>.
+        ASSIGN lr_max->* TO <lv_max>.
+        SELECT (lv_sel) FROM (lv_from) WHERE (lt_w) INTO (@<lv_min>, @<lv_max>).
+        ENDSELECT.
+        ev_min = condense( |{ <lv_min> }| ).
+        ev_max = condense( |{ <lv_max> }| ).
+      CATCH cx_root INTO DATA(lx).
+        ev_error = |bounds of { iv_tab }.{ lv_col } could not be read: { lx->get_text( ) }|.
+    ENDTRY.
+  ENDMETHOD.
+
   METHOD check_reload.
     DATA: lv_plan TYPE string, lv_min TYPE string, lv_msg TYPE c LENGTH 255.
     DATA lv_rows TYPE p LENGTH 16.   " an integer is too small for the largest tables
@@ -1611,6 +1646,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     LOOP AT ld-fields INTO DATA(lf) WHERE name = lv_pc.
       lv_len = lf-length.
       lv_num = is_number( lf-datatype ).
+      DATA(lv_date) = xsdbool( lf-datatype = 'DATS' ).
       " The ranges are whole numbers: 1.5 would fall between two of them.
       IF lf-decimals > 0.
         rs-error = |partition column { lv_pc } has decimals; choose a whole number|.
@@ -1621,21 +1657,9 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
 
     " min/max of the partition column at the SAP source (honoring iv_where + any
     " CDS parameters via the same dynamic FROM token the workers use).
-    DATA(lv_from) = source_from( iv_tab = iv_tab iv_params = iv_params ).
-    DATA(lv_sel) = |MIN( { lv_pc } ), MAX( { lv_pc } )|.
-    DATA lt_w TYPE string_table.
-    IF iv_where IS NOT INITIAL. APPEND iv_where TO lt_w. ENDIF.
-    DATA: lv_mins TYPE c LENGTH 40, lv_maxs TYPE c LENGTH 40.
-    TRY.
-        IF lt_w IS INITIAL.
-          SELECT (lv_sel) FROM (lv_from) INTO (@lv_mins, @lv_maxs).
-          ENDSELECT.
-        ELSE.
-          SELECT (lv_sel) FROM (lv_from) WHERE (lt_w) INTO (@lv_mins, @lv_maxs).
-          ENDSELECT.
-        ENDIF.
-      CATCH cx_root INTO DATA(lx_mm). rs-error = |min/max failed: { lx_mm->get_text( ) }|. RETURN.
-    ENDTRY.
+    col_bounds( EXPORTING iv_tab = iv_tab iv_col = lv_pc iv_where = iv_where iv_params = iv_params
+                IMPORTING ev_min = DATA(lv_mins) ev_max = DATA(lv_maxs) ev_error = rs-error ).
+    IF rs-error IS NOT INITIAL. RETURN. ENDIF.
 
     " the column must be DIGIT-VALUED (NUMC, or a CHAR/DATS key of digits like a
     " document number) so its values range-partition numerically. A non-numeric
@@ -1644,12 +1668,19 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     DATA: lv_min TYPE p LENGTH 16, lv_max TYPE p LENGTH 16.
     TRY.
         lv_min = lv_mins. lv_max = lv_maxs.
-      CATCH cx_sy_conversion_no_number.
+      CATCH cx_sy_conversion_error.
         rs-error = |partition column { lv_pc } is not numeric-valued | &&
-                   |(min=[{ condense( lv_mins ) }] max=[{ condense( lv_maxs ) }]); | &&
+                   |(min=[{ lv_mins }] max=[{ lv_maxs }]); | &&
                    |choose a NUMC/integer or digit-valued key column|.
         RETURN.
     ENDTRY.
+
+    " Dates are cut by days: a range that ends with '20271399' is refused.
+    DATA lv_day TYPE d.
+    IF lv_date = abap_true.
+      lv_day = lv_mins. lv_min = CONV i( lv_day ).
+      lv_day = lv_maxs. lv_max = CONV i( lv_day ).
+    ENDIF.
 
     DATA(lv_span) = lv_max - lv_min + 1.
     DATA lv_step TYPE p LENGTH 16.
@@ -1666,6 +1697,10 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
       IF lv_lo > lv_max. EXIT. ENDIF.   " more jobs than distinct keys
       DATA(lv_los) = condense( |{ lv_lo }| ).
       DATA(lv_his) = condense( |{ lv_hi }| ).
+      IF lv_date = abap_true.
+        lv_day = CONV i( lv_lo ). lv_los = lv_day.
+        lv_day = CONV i( lv_hi ). lv_his = lv_day.
+      ENDIF.
       DATA(lv_range) = COND string( WHEN lv_num = abap_true
         THEN |{ lv_pc } BETWEEN { lv_los } AND { lv_his }|
         ELSE |{ lv_pc } BETWEEN '{ lv_los WIDTH = lv_len ALIGN = RIGHT PAD = '0' }'| &&

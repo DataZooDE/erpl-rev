@@ -190,6 +190,7 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
     DATA lv_plan TYPE string.
     DATA lv_err  TYPE string.
     DATA lv_msg  TYPE c LENGTH 255.
+    CLEAR: es_plan, ev_error.
     CALL FUNCTION 'Z_DUCKDB_CDC_PLAN' DESTINATION zcl_erpl_rev_util=>gv_dest
       EXPORTING iv_target   = iv_target
                 iv_source   = iv_source

@@ -224,6 +224,44 @@ TEST_CASE("split: a histogram still wins when one is supplied", "[split]") {
     CHECK(p.size() == 2);   // 60 + 60 exceeds 100, so they do not merge
 }
 
+TEST_CASE("split: a date column is cut by days of the calendar", "[split]") {
+    auto r = Base();
+    r.strategy = Strategy::Records;
+    r.part_date = true;
+    r.limit_rows = 10;
+    r.total_rows = 20;
+    r.range_min = "20271201";
+    r.range_max = "20280331";   // 122 days, with a 29 February
+    auto p = PlanSplit(r);
+    REQUIRE(p.size() == 2);
+    CHECK(p[0].predicate == "belnr >= '20271201' AND belnr <= '20280130'");
+    CHECK(p[1].predicate == "belnr >= '20280131' AND belnr <= '20280331'");
+
+    // One day for each portion gives every day of a long time once.
+    r.range_min = "18991230";
+    r.range_max = "21010302";
+    r.limit_rows = 1;
+    r.total_rows = 1000000;
+    p = PlanSplit(r);
+    REQUIRE(p.size() == 73477);
+    CHECK(p[2].predicate == "belnr >= '19000101' AND belnr <= '19000101'");
+    CHECK(p[60].predicate == "belnr >= '19000228' AND belnr <= '19000228'");
+    CHECK(p[61].predicate == "belnr >= '19000301' AND belnr <= '19000301'");
+    CHECK(p.back().predicate == "belnr >= '21010302' AND belnr <= '21010302'");
+
+    // SAP's empty date and its last one.
+    r.range_min = "00000000";
+    r.range_max = "99991231";
+    r.total_rows = 2;
+    p = PlanSplit(r);
+    REQUIRE(p.size() == 2);
+    CHECK(p[0].predicate == "belnr >= '00000000' AND belnr <= '50000702'");
+    CHECK(p[1].predicate == "belnr >= '50000703' AND belnr <= '99991231'");
+
+    r.range_min = "20271399";
+    CHECK_THROWS(PlanSplit(r));
+}
+
 TEST_CASE("split: a number column is compared with numbers", "[split]") {
     // ABAP refuses a quoted literal for INT4, and padding does not help a number.
     auto r = Base();

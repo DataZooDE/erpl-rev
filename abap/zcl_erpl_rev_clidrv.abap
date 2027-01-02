@@ -410,15 +410,15 @@ CLASS zcl_erpl_rev_clidrv IMPLEMENTATION.
           "
           " These are FACTS. Every boundary is still decided by the server, so
           " one code path cuts every strategy.
-          DATA: lv_mn TYPE c LENGTH 40, lv_mx TYPE c LENGTH 40.
           DATA lv_tot TYPE i.
+          zcl_erpl_rev_util=>col_bounds(
+            EXPORTING iv_tab = lv_ms iv_col = lv_pc
+            IMPORTING ev_min = DATA(lv_mn) ev_max = DATA(lv_mx) ev_error = ev_error ).
+          IF ev_error IS NOT INITIAL. RETURN. ENDIF.
           TRY.
-              DATA(lv_mmsel) = |MIN( { lv_pc } ), MAX( { lv_pc } )|.
-              SELECT (lv_mmsel) FROM (lv_ms) INTO (@lv_mn, @lv_mx).
-              ENDSELECT.
               SELECT COUNT(*) FROM (lv_ms) INTO @lv_tot.
             CATCH cx_root INTO DATA(lx_h).
-              ev_error = |bounds of { lv_ms }.{ lv_pc } could not be read: | &&
+              ev_error = |{ lv_ms } could not be counted: | &&
                          |{ lx_h->get_text( ) }|.
               RETURN.
           ENDTRY.
@@ -426,8 +426,7 @@ CLASS zcl_erpl_rev_clidrv IMPLEMENTATION.
             ev_error = |{ lv_ms } has no rows to load|.
             RETURN.
           ENDIF.
-          " A number column: no quotes in the portions. The sign stands behind
-          " the number in a text, and the server wants it in front.
+          " A number column: no quotes in the portions.
           DATA(ls_md) = zcl_erpl_rev_util=>describe_table(
             iv_tab = lv_ms iv_target = lv_mt iv_columns = `` ).
           READ TABLE ls_md-fields INTO DATA(ls_mf) WITH KEY name = to_upper( lv_pc ).
@@ -437,12 +436,12 @@ CLASS zcl_erpl_rev_clidrv IMPLEMENTATION.
               RETURN.
             ENDIF.
             lv_facts = `"part_numeric":true,`.
-            IF lv_mn CS '-'. lv_mn = |-{ translate( val = lv_mn from = `- ` to = `` ) }|. ENDIF.
-            IF lv_mx CS '-'. lv_mx = |-{ translate( val = lv_mx from = `- ` to = `` ) }|. ENDIF.
+          ELSEIF ls_mf-datatype = 'DATS'.
+            lv_facts = `"part_date":true,`.
           ENDIF.
           lv_facts = lv_facts &&
-                     |"range_min":"{ condense( CONV string( lv_mn ) ) }",| &&
-                     |"range_max":"{ condense( CONV string( lv_mx ) ) }",| &&
+                     |"range_min":"{ lv_mn }",| &&
+                     |"range_max":"{ lv_mx }",| &&
                      |"total_rows":{ lv_tot },|.
         ELSE.
           ev_error = |mass run needs --part-col: the portions are cut on it|.

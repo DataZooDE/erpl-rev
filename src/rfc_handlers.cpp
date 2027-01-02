@@ -1069,6 +1069,7 @@ extern "C" RFC_RC SAP_API ZPlanImpl(RFC_CONNECTION_HANDLE,
                                           "'. Known: records, size, time, fiscal, list, key.");
             req.part_col = JsonField(params, "part_col");
             req.part_numeric = JsonField(params, "part_numeric") == "true";
+            req.part_date = JsonField(params, "part_date") == "true";
             req.user_where = JsonField(params, "where");
             const auto lr = JsonField(params, "limit_rows");
             const auto lm = JsonField(params, "limit_mb");

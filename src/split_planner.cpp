@@ -121,6 +121,31 @@ std::vector<Portion> ByBuckets(const SplitRequest &r, long long limit) {
 
 }  // namespace
 
+// A date as SAP writes it, 20270131, as a number of days, and back. SAP's empty
+// date 00000000 counts as the first day of the year 1. (Howard Hinnant's
+// days_from_civil and civil_from_days; the calendar of <chrono> needs C++20.)
+long long DayNumber(const std::string &v) {
+    const long long all = v == "00000000" ? 10101 : std::stoll(v);
+    long long y = all / 10000;
+    const long long m = all / 100 % 100, d = all % 100;
+    if (v.size() != 8 || m < 1 || m > 12 || d < 1 || d > 31)
+        throw std::runtime_error("split: '" + v + "' is not a date");
+    y -= m <= 2;
+    const long long era = y / 400, yoe = y - era * 400;
+    const long long doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
+    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy;
+}
+
+std::string DateOf(long long days) {
+    const long long era = days / 146097, doe = days - era * 146097;
+    const long long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const long long doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const long long mp = (5 * doy + 2) / 153, m = mp < 10 ? mp + 3 : mp - 9;
+    const std::string t = std::to_string((yoe + era * 400 + (m <= 2)) * 10000 + m * 100 +
+                                         doy - (153 * mp + 2) / 5 + 1);
+    return std::string(8 - t.size(), '0') + t;
+}
+
 // Equal-width ranges over [range_min, range_max], as many as the row count and
 // the per-portion limit imply. Boundaries are computed HERE, from facts ABAP
 // supplied -- ABAP provides data, never a cut, which is what keeps one code path
@@ -148,8 +173,8 @@ std::vector<Portion> ByEvenRanges(const SplitRequest &r, long long limit) {
         out.push_back(p);
         return out;
     }
-    const long long lo = std::stoll(r.range_min);
-    const long long hi = std::stoll(r.range_max);
+    const long long lo = r.part_date ? DayNumber(r.range_min) : std::stoll(r.range_min);
+    const long long hi = r.part_date ? DayNumber(r.range_max) : std::stoll(r.range_max);
     if (hi < lo) return out;
     const size_t width = r.part_numeric ? 0 : r.range_min.size();
     // Unsigned, because the range of an INT8 column may be all of it.
@@ -160,6 +185,8 @@ std::vector<Portion> ByEvenRanges(const SplitRequest &r, long long limit) {
     const U step = last / n + 1;
 
     auto pad = [&](long long v) {
+        // The ends as they came: an empty date stays one.
+        if (r.part_date) return v == lo ? r.range_min : v == hi ? r.range_max : DateOf(v);
         std::string t = std::to_string(v);
         return t.size() >= width ? t : std::string(width - t.size(), '0') + t;
     };
