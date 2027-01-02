@@ -1007,7 +1007,8 @@ if [ -z "$IS_REMOTE" ]; then
   # Opening it must migrate it in place. The schema moves to current AND the
   # pre-existing rows survive -- a migration that "succeeds" by recreating the
   # tables empty passes every version check and loses the registrations.
-  upgsql() { "$LOCAL_BIN" sql --db "$UPG_DB" "$1" 2>&1; }
+  # Databases of that age belong to ERPL_REV; this one meets no SAP system.
+  upgsql() { "$LOCAL_BIN" sql --db "$UPG_DB" --destination ERPL_REV "$1" 2>&1; }
   UPGV="$(upgsql "SELECT CASE WHEN (SELECT max(version) FROM _erpl_rev_schema_version) >= 8 AND (SELECT count(*) FROM _erpl_rev_delta_state) > 0 THEN 'MIGRATED_WITH_DATA' WHEN (SELECT max(version) FROM _erpl_rev_schema_version) >= 8 THEN 'MIGRATED_BUT_EMPTY' ELSE 'NOT_MIGRATED' END AS v")"
   grep -q MIGRATED_WITH_DATA <<<"$UPGV" || fail "v1 upgrade: $UPGV"
 

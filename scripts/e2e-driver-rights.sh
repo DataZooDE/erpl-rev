@@ -6,6 +6,10 @@
 # that user. The user, its
 # profile and the class that makes them are removed at the end, also on failure.
 #
+# For a server with another name (ERPL_REV_DESTINATION) the CLI makes a temporary
+# class instead of starting the driver class. docs/security.md 6a says which rights
+# that takes in addition, and then this user gets them too.
+#
 # Called by scripts/e2e.sh while its server runs. By hand, with a server of your
 # own registered as ERPL_REV:
 #
@@ -18,6 +22,7 @@ export SAP_HOST="${SAP_HOST:-localhost}" SAP_PORT="${SAP_PORT:-50000}" SAP_CLIEN
 ADMIN="${SAP_USER:-DEVELOPER}"
 NARROW=ERPL_E2E_LOW
 CLS=ZCL_ERPL_E2E_RIGHTS
+OTHER=""; [ "${ERPL_REV_DESTINATION:-ERPL_REV}" = ERPL_REV ] || OTHER=X
 # Letters of both cases, digits and a sign: what the usual password rules ask for.
 # Only for the minutes this runs.
 LOWPW="Aa1#$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
@@ -29,7 +34,7 @@ fail() { echo "DRIVER RIGHTS FAIL: $*" >&2; exit 1; }
 
 # $1: none | documented | remove
 rights() {
-  sed -e "s/%MODE%/$1/" -e "s/%PW%/$LOWPW/" > "$TMP/rights.abap" <<'ABAP'
+  sed -e "s/%MODE%/$1/" -e "s/%PW%/$LOWPW/" -e "s/%OTHER%/$OTHER/" > "$TMP/rights.abap" <<'ABAP'
 CLASS zcl_erpl_e2e_rights DEFINITION PUBLIC FINAL CREATE PUBLIC.
   PUBLIC SECTION.
     INTERFACES if_oo_adt_classrun.
@@ -98,10 +103,24 @@ CLASS zcl_erpl_e2e_rights IMPLEMENTATION.
       val( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2ER' iv_field = 'P_GROUP' iv_value = '*' ).
       val( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2ER' iv_field = 'ACTVT' iv_value = '03' ).
       val( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2ER' iv_field = 'ACTVT' iv_value = '16' ).
+      IF '%OTHER%' = 'X'.
+        auth( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2EC' ).
+        val( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2EC' iv_field = 'DEVCLASS' iv_value = '*' ).
+        val( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2EC' iv_field = 'OBJTYPE' iv_value = 'CLAS' ).
+        val( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2EC' iv_field = 'OBJNAME' iv_value = 'ZCL_ERPL_REV_CLI_*' ).
+        val( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2EC' iv_field = 'P_GROUP' iv_value = '*' ).
+        val( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2EC' iv_field = 'ACTVT' iv_value = '01' ).
+        val( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2EC' iv_field = 'ACTVT' iv_value = '02' ).
+        val( iv_object = 'S_DEVELOP' iv_name = 'ZERPL_E2EC' iv_field = 'ACTVT' iv_value = '16' ).
+      ENDIF.
       SELECT SINGLE objct FROM tobj WHERE objct = 'S_ABPLNGVS' INTO @DATA(lv_object).
       IF sy-subrc = 0.
         auth( iv_object = 'S_ABPLNGVS' iv_name = 'ZERPL_E2EL' ).
         val( iv_object = 'S_ABPLNGVS' iv_name = 'ZERPL_E2EL' iv_field = 'ACTVT' iv_value = '16' ).
+        IF '%OTHER%' = 'X'.
+          val( iv_object = 'S_ABPLNGVS' iv_name = 'ZERPL_E2EL' iv_field = 'ACTVT' iv_value = '01' ).
+          val( iv_object = 'S_ABPLNGVS' iv_name = 'ZERPL_E2EL' iv_field = 'ACTVT' iv_value = '02' ).
+        ENDIF.
         val( iv_object = 'S_ABPLNGVS' iv_name = 'ZERPL_E2EL' iv_field = 'ABP_LNG_VS' iv_value = ` ` ).
       ENDIF.
       " One table by name; SPFLI is the one without a right.
@@ -147,21 +166,31 @@ status_of() { "$BIN" sql "SELECT status FROM _erpl_rev_cli_cmd ORDER BY cmd_id D
 OUT="$(rights none)"; grep -q "RIGHTS none ready=1" <<<"$OUT" || fail "could not create the user: $OUT"
 OUT="$(low daemon status --yes)"; RC=$?
 echo "$OUT" | sed 's/^/   | /'
-[ "$RC" = 1 ] || fail "a refused driver ended with exit code $RC"
-grep -q "SAP did not start the driver class ZCL_ERPL_REV_CLIDRV. It answered:" <<<"$OUT" || fail "SAP's answer is missing"
-grep -q "S_ABPLNGVS" <<<"$OUT" || fail "the rights are not named"
-grep -q "PENDING" <<<"$OUT" && fail "still a bare status"
-[ "$(status_of)" = ERROR ] || fail "the refused command is $(status_of), not taken back"
+if [ -n "$OTHER" ]; then
+  [ "$RC" = 3 ] || fail "a refused temporary class ended with exit code $RC, not 3 (queued)"
+  grep -q "needs the ABAP objects of this version and a user with S_DEVELOP" <<<"$OUT" \
+    || fail "the right is not named"
+else
+  [ "$RC" = 1 ] || fail "a refused driver ended with exit code $RC"
+  grep -q "SAP did not start the driver class ZCL_ERPL_REV_CLIDRV. It answered:" <<<"$OUT" || fail "SAP's answer is missing"
+  grep -q "S_ABPLNGVS" <<<"$OUT" || fail "the rights are not named"
+  grep -q "PENDING" <<<"$OUT" && fail "still a bare status"
+  [ "$(status_of)" = ERROR ] || fail "the refused command is $(status_of), not taken back"
+fi
 OUT="$(low doctor)"
 grep -q "SAP did not start ZCL_ERPL_REV_DIAG" <<<"$OUT" || fail "doctor hides the refusal: $OUT"
-echo "   refused: SAP's words, the rights, and nothing left in the queue"
+echo "   refused: SAP's words and the rights"
 
 OUT="$(rights documented)"; grep -q "RIGHTS documented ready=1" <<<"$OUT" || fail "could not grant the rights: $OUT"
 OUT="$(low daemon status --yes)" || fail "the documented rights are not enough: $OUT"
 [ "$(status_of)" = DONE ] || fail "the command is $(status_of), not DONE"
-OUT="$(low doctor)"
-grep -q "\[  ok  \] may start the driver class" <<<"$OUT" || fail "doctor does not see the rights: $OUT"
-echo "   granted: exactly the documented rights start the driver, and doctor agrees"
+if [ -n "$OTHER" ]; then   # doctor looks at the driver class only for ERPL_REV
+  grep -q "could not delete the temporary class" <<<"$OUT" && fail "the documented rights leave a class behind: $OUT"
+else
+  OUT="$(low doctor)"
+  grep -q "\[  ok  \] may start the driver class" <<<"$OUT" || fail "doctor does not see the rights: $OUT"
+fi
+echo "   granted: exactly the documented rights start the driver"
 
 # Tables: SCARR may be displayed, SPFLI not. Every way to a source is asked.
 rows_of() { "$BIN" sql "SELECT count(*) FROM $1" --format csv --quiet 2>/dev/null | tail -1; }
