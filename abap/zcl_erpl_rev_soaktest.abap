@@ -85,7 +85,8 @@ CLASS zcl_erpl_rev_soaktest IMPLEMENTATION.
       out->write( |SOAK RESULT pass=0 fail=1 (JOB_OPEN)| ).
       RETURN.
     ENDIF.
-    SUBMIT z_erpl_rev_daemon WITH p_secs = lv_tick WITH p_dur = 0
+    SUBMIT z_erpl_rev_daemon WITH p_rfcd = zcl_erpl_rev_util=>gv_dest
+      WITH p_secs = lv_tick WITH p_dur = 0
       VIA JOB lv_dn NUMBER lv_dc AND RETURN.
     CALL FUNCTION 'JOB_CLOSE' EXPORTING jobcount = lv_dc jobname = lv_dn
                                         strtimmed = abap_true EXCEPTIONS OTHERS = 1.

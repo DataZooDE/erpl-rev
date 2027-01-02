@@ -17,7 +17,7 @@ CLASS zcl_erpl_rev_query IMPLEMENTATION.
              `FROM read_parquet('/tmp/erpl_taxi.parquet') ` &&
              `GROUP BY 1 ORDER BY 1`.
 
-    CALL FUNCTION 'Z_DUCKDB_QUERY' DESTINATION 'ERPL_REV'
+    CALL FUNCTION 'Z_DUCKDB_QUERY' DESTINATION zcl_erpl_rev_util=>gv_dest
       EXPORTING iv_sql       = lv_sql
       IMPORTING ev_columns   = lv_cols
                 ev_rows      = lv_rows

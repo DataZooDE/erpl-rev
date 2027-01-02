@@ -361,8 +361,8 @@ extern "C" RFC_RC SAP_API ZIngestImpl(RFC_CONNECTION_HANDLE,
                      : (upper == "UPSERT") ? IngestMode::Upsert
                                            : IngestMode::Insert;
         // No global lock: each ingest opens its own DuckDB connection (its TEMP
-        // staging is connection-local), so concurrent packages (async pipeline /
-        // partitioned loads) ingest in parallel. Full-load is pure INSERT (never
+        // staging is connection-local), so concurrent packages (the jobs of a
+        // partitioned load) ingest in parallel. Full-load is pure INSERT (never
         // conflicts); UPSERT packages are disjoint key ranges. MERGE applies an
         // I/U/D delta package (IV_OP_COL) on one connection-local transaction.
         // Prefer the binary-sXML payload (replicate path); else JSON.

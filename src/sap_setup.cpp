@@ -370,6 +370,11 @@ bool Diagnosis::AnyFailed() const {
 
 namespace {
 
+// The class for APE_FULL and APE_DELTA. SAP activates it only where the
+// replication engine is, and nothing else needs it.
+constexpr const char *kEngineClass = "ZCL_ERPL_REV_APE";
+constexpr const char *kNoEngine = "APE_FULL and APE_DELTA cannot run here; everything else can";
+
 // Read every object setup writes and sort it: missing, different, not readable.
 // Only "not found" means missing; a failed read says nothing about the object.
 void CompareObjects(const adt::Conn &conn, Diagnosis &d) {
@@ -389,7 +394,14 @@ void CompareObjects(const adt::Conn &conn, Diagnosis &d) {
                     "[" + r.output.substr(at, r.output.find('\n', at) - at) + "]");
                 const std::string &source = row.at(0).at(0).value;
                 if (name == "ZCL_ERPL_REV_DIAG") d.release = ReleaseOf(source);
-                if (!SameSource(a.name, std::string(a.text), source)) d.differ.push_back(name);
+                // After a first activation that failed, SAP gives an empty class as the
+                // active source. That is no other version of ours.
+                std::string lower = source;
+                for (char &c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (name == kEngineClass && lower.find("endmethod") == std::string::npos)
+                    d.missing.push_back(name);
+                else if (!SameSource(a.name, std::string(a.text), source))
+                    d.differ.push_back(name);
                 continue;
             } catch (const std::exception &) {   // cut off: not read
             }
@@ -413,8 +425,8 @@ Check ObjectsCheck(const Diagnosis &d, const std::string &version) {
         return c;
     }
     if (d.differ.empty() && d.missing.empty()) {
-        c.detail = "all " + std::to_string(abap::ProductionAssets().size()) +
-                   " are those of this program";
+        const auto n = abap::ProductionAssets().size();
+        c.detail = "all " + std::to_string(d.no_engine ? n - 1 : n) + " are those of this program";
         return c;
     }
     c.status = Status::Warn;
@@ -484,6 +496,13 @@ Diagnosis Diagnose(const Options &o, bool compare) {
         auto r = adt::Run(conn, {"search", "ZCL_ERPL_REV_UTIL", "--max", "5"});
         d.objects_present = r.ok() && r.output.find("ZCL_ERPL_REV_UTIL") != std::string::npos;
         if (compare) CompareObjects(conn, d);
+        const auto engine_class = std::find(d.missing.begin(), d.missing.end(), kEngineClass);
+        if (engine_class != d.missing.end()) {
+            // Only a search that worked and found nothing says that it is not there.
+            const auto e = adt::Run(conn, {"search", "DHAPE_GRAPH_MANAGER", "--max", "1"});
+            d.no_engine = e.ok() && e.output.find("DHAPE_GRAPH_MANAGER") == std::string::npos;
+            if (d.no_engine) d.missing.erase(engine_class);
+        }
         if (compare && d.objects_present)
             d.checks.push_back(ObjectsCheck(d, o.version));
         else
@@ -491,6 +510,9 @@ Diagnosis Diagnose(const Options &o, bool compare) {
                 d.objects_present ? Status::Ok : Status::Fail,
                 d.objects_present ? "ZCL_ERPL_REV_UTIL found" : "ZCL_ERPL_REV_UTIL not found",
                 d.objects_present ? "" : "Run `erpl-rev setup` to deploy them.");
+        if (d.no_engine)
+            add("sap.engine", "SAP's replication engine (DHAPE)", Status::Ok,
+                std::string("not in this system, so ") + kEngineClass + " is left out: " + kNoEngine);
     } else {
         add("sap.objects", "erpl-rev ABAP objects deployed", Status::Unknown,
             "skipped: ADT not reachable");
@@ -676,6 +698,7 @@ Plan MakePlan(const Diagnosis &d, const Options &o) {
     // (no ADT) lists nothing, and then a system without objects gets them all.
     const bool all = !d.objects_present && d.differ.empty() && d.missing.empty();
     auto wanted = [&](std::string_view name) {
+        if (d.no_engine && name == kEngineClass) return false;
         return all || In(d.missing, name) || In(d.differ, name);
     };
     const auto &assets = abap::ProductionAssets();
@@ -700,7 +723,10 @@ Plan MakePlan(const Diagnosis &d, const Options &o) {
                     d.release + " or later. Nothing was changed.";
 
     if (second) {
-        if (!d.differ.empty() || (d.objects_present && (older || !d.missing.empty()))) {
+        // Without the engine class a server works; setup may not be able to help.
+        const bool missing = std::any_of(d.missing.begin(), d.missing.end(),
+                                         [](const std::string &n) { return n != kEngineClass; });
+        if (!d.differ.empty() || (d.objects_present && (older || missing))) {
             if (p.blocked.empty())
                 p.blocked = "The ABAP objects in SAP are older than this version, or they do not "
                             "run. All servers share them: run plain `erpl-rev setup` once, then "
@@ -1424,6 +1450,14 @@ int RunSetup(Options o) {
             auto w = adt::WriteSource(conn, std::string(a.name), file.string(),
                                       std::string(a.src_type), p.transport);
             const bool ok = adt::ActivationSucceeded(w);
+            if (!ok && a.name == kEngineClass && !In(d.differ, a.name) &&
+                w.output.find("Activation completed with") != std::string::npos) {
+                // The source is in SAP, but an engine of another release can lack what it
+                // uses. Where the class worked before, targets depend on it: a failure.
+                std::cout << "  note " << a.name << " was not activated: " << kNoEngine << "\n"
+                          << "        " << w.output.substr(0, 600) << "\n";
+                continue;
+            }
             std::cout << (ok ? "  ok   " : "  FAIL ") << a.name << "\n";
             if (!ok) {
                 failures++;

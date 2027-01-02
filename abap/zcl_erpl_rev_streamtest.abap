@@ -14,7 +14,6 @@ CLASS zcl_erpl_rev_streamtest IMPLEMENTATION.
 
   METHOD if_oo_adt_classrun~main.
     mo = out.
-    CONSTANTS c_dest TYPE rfcdest VALUE 'ERPL_REV'.
 
     " A dynamic result table (ID:int, V:string) — mirrors result_to_alv's RTTS
     " build; the BXML pages deserialize straight into it via CALL TRANSFORMATION.
@@ -30,7 +29,7 @@ CLASS zcl_erpl_rev_streamtest IMPLEMENTATION.
     " 1) OPEN a cursor over 5000 rows.
     DATA: lv_handle TYPE string, lv_cols TYPE string,
           lv_err TYPE string, lv_msg TYPE c LENGTH 255.
-    CALL FUNCTION 'Z_DUCKDB_OPEN' DESTINATION c_dest
+    CALL FUNCTION 'Z_DUCKDB_OPEN' DESTINATION zcl_erpl_rev_util=>gv_dest
       EXPORTING iv_sql = `SELECT i AS id, 'row_' || i AS v FROM range(5000) t(i)`
       IMPORTING ev_handle = lv_handle ev_columns = lv_cols ev_error = lv_err
       EXCEPTIONS system_failure = 1 MESSAGE lv_msg
@@ -43,7 +42,7 @@ CLASS zcl_erpl_rev_streamtest IMPLEMENTATION.
           lv_xdata TYPE xstring.
     DO 100 TIMES.                       " safety bound
       CLEAR: lv_xdata, lv_done, lv_fetched, lv_err.
-      CALL FUNCTION 'Z_DUCKDB_FETCH' DESTINATION c_dest
+      CALL FUNCTION 'Z_DUCKDB_FETCH' DESTINATION zcl_erpl_rev_util=>gv_dest
         EXPORTING iv_handle = lv_handle iv_page_rows = '2048'
         IMPORTING ev_xdata = lv_xdata ev_fetched = lv_fetched
                   ev_done = lv_done ev_error = lv_err
@@ -69,7 +68,7 @@ CLASS zcl_erpl_rev_streamtest IMPLEMENTATION.
     ENDDO.
 
     " 3) CLOSE.
-    CALL FUNCTION 'Z_DUCKDB_CLOSE' DESTINATION c_dest
+    CALL FUNCTION 'Z_DUCKDB_CLOSE' DESTINATION zcl_erpl_rev_util=>gv_dest
       EXPORTING iv_handle = lv_handle IMPORTING ev_error = lv_err
       EXCEPTIONS system_failure = 1 MESSAGE lv_msg
                  communication_failure = 2 MESSAGE lv_msg OTHERS = 3.

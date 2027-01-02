@@ -110,7 +110,7 @@ TEST_CASE("abap: every report takes the destination before its first call", "[de
 }
 
 TEST_CASE("abap: each server has its own APE subscription", "[destination][abap]") {
-    const std::string delta = Source("ZCL_ERPL_REV_DELTA");
+    const std::string delta = Source("ZCL_ERPL_REV_DELTA") + Source("ZCL_ERPL_REV_APE");
     CHECK(delta.find("iv_sub = is_state-subscriber_process") == std::string::npos);
     CHECK(delta.find("iv_sub = ls_state-subscriber_process") == std::string::npos);
     CHECK(delta.find("{ is_state-subscriber_process }") == std::string::npos);
@@ -360,9 +360,9 @@ TEST_CASE("abap: the periodic job pauses a failing target too", "[abap][schedule
 }
 
 TEST_CASE("abap: a refused APE_FULL run leaves no subscription behind", "[abap][ape]") {
-    const std::string body = Method("ZCL_ERPL_REV_DELTA", "run_ape_full");
-    const auto stop = body.find("ape_stop( lv_uuid )");
-    const auto erase = body.find("ape_erase_for_graph( lv_uuid )");
+    const std::string body = Method("ZCL_ERPL_REV_APE", "run_full");
+    const auto stop = body.find("stop_graph( lv_uuid )");
+    const auto erase = body.find("erase_for_graph( lv_uuid )");
     REQUIRE(stop != std::string::npos);
     REQUIRE(erase != std::string::npos);
     CHECK(body.find("RETURN.", stop) > erase);
@@ -381,6 +381,65 @@ TEST_CASE("abap: a trigger target runs wherever a target is run", "[abap][cdc]")
     for (const auto &a : erpl_rev::abap::ProductionAssets()) order.push_back(a.name);
     CHECK(std::find(order.begin(), order.end(), "ZCL_ERPL_REV_CDC") <
           std::find(order.begin(), order.end(), "ZCL_ERPL_REV_DELTA"));
+}
+
+TEST_CASE("abap: no delivered code calls a server asynchronously", "[abap][async]") {
+    // SAP refuses STARTING NEW TASK at a registered external server, in a dialog
+    // and in a background job. Each package paid for a refused call before it was sent.
+    const std::regex async(R"(\bSTARTING\s+NEW\s+TASK\b|\bRECEIVE\s+RESULTS\b)", std::regex::icase);
+    for (const auto &a : abap::ProductionAssets()) {
+        INFO(a.name);
+        CHECK_FALSE(std::regex_search(Code(a.text), async));
+    }
+    const std::string body = Method("ZCL_ERPL_REV_UTIL", "replicate");
+    CHECK(Has(body, "ingest_bxml("));
+    CHECK_FALSE(Has(body, "pipe_"));
+}
+
+// The replication engine came with S/4HANA. A class that names a type, a class or
+// a table of it cannot be activated without it.
+TEST_CASE("abap: only ZCL_ERPL_REV_APE names the replication engine", "[abap][ape][release]") {
+    const std::regex engine(R"(\b(dhape|dhamb|dhbas|cl_dhape|if_dhape|i_apisforcloud|cl_dd_ddl_annotation)\w*)",
+                            std::regex::icase);
+    int own = 0;
+    for (const auto &a : abap::ProductionAssets()) {
+        // A name in a literal or in a message needs no such object.
+        const std::string code = std::regex_replace(
+            Code(a.text), std::regex(R"('[^'\n]*'|\|[^|\n]*\|)"), "''");
+        INFO(a.name);
+        if (a.name == "ZCL_ERPL_REV_APE") { own += std::regex_search(code, engine); continue; }
+        std::smatch m;
+        CHECK((std::regex_search(code, m, engine) ? m.str() : std::string()) == "");
+        // A fixed name of the class would take every caller down with it.
+        CHECK_FALSE(std::regex_search(code, std::regex(R"(\bzcl_erpl_rev_ape\b)", std::regex::icase)));
+    }
+    CHECK(own == 1);
+}
+
+TEST_CASE("abap: the delta class calls the engine class by name, and only with an engine",
+          "[abap][ape][release]") {
+    const std::string delta = Source("ZCL_ERPL_REV_DELTA");
+    CHECK(Has(delta, "c_ape TYPE string VALUE 'ZCL_ERPL_REV_APE'"));
+    for (const char *name : {"register", "run", "drop"}) {
+        INFO(name);
+        const std::string body = Method("ZCL_ERPL_REV_DELTA", name);
+        const auto call = body.find("(c_ape)=>");
+        REQUIRE(call != std::string::npos);
+        const auto asks = body.find("ape_missing( )");
+        REQUIRE(asks != std::string::npos);
+        CHECK(asks < call);
+        CHECK(body.find("cx_sy_dyn_call_error", call) != std::string::npos);
+    }
+    // With an engine but no class, the subscription would stay in SAP for nobody.
+    CHECK(Has(Method("ZCL_ERPL_REV_DELTA", "drop"), "drop refused, its subscription"));
+    const std::string missing = Method("ZCL_ERPL_REV_DELTA", "ape_missing");
+    CHECK(Has(missing, "FROM tfdir"));
+    CHECK(Has(missing, "no APE/DHAPE engine"));
+    std::vector<std::string_view> order;
+    for (const auto &a : abap::ProductionAssets()) order.push_back(a.name);
+    // It uses the types of the delta class.
+    CHECK(std::find(order.begin(), order.end(), "ZCL_ERPL_REV_DELTA") <
+          std::find(order.begin(), order.end(), "ZCL_ERPL_REV_APE"));
 }
 
 TEST_CASE("abap: no statement needs a release after 7.40", "[abap][release]") {

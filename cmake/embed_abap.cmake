@@ -28,6 +28,7 @@ set(ERPL_ABAP_ASSETS
     "zcl_erpl_rev_util.abap|ZCL_ERPL_REV_UTIL|CLAS/OC||query/describe/replicate"
     "zcl_erpl_rev_cdc.abap|ZCL_ERPL_REV_CDC|CLAS/OC||trigger-CDC executor"
     "zcl_erpl_rev_delta.abap|ZCL_ERPL_REV_DELTA|CLAS/OC||delta engine"
+    "zcl_erpl_rev_ape.abap|ZCL_ERPL_REV_APE|CLAS/OC||delta methods on SAP's replication engine"
     "zcl_erpl_rev_mkfm.abap|ZCL_ERPL_REV_MKFM|CLAS/OC||create the Z_DUCKDB_* RFC FMs"
     "zcl_erpl_rev_setup.abap|ZCL_ERPL_REV_SETUP|CLAS/OC||create the registered destination"
     "zcl_erpl_rev_diag.abap|ZCL_ERPL_REV_DIAG|CLAS/OC||round-trip probe (STFC_CONNECTION)"

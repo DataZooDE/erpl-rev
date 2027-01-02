@@ -157,8 +157,8 @@ S_RFC: ACTVT=16, RFC_TYPE=FUGR, RFC_NAME=ZERPL_REV
     command back so that it does not run later, and ends with exit code 1.
     `doctor` checks these rights (`sap.driver`).
   - **Without the driver class, or for a server other than `ERPL_REV`**, they
-    generate a temporary class, which needs `S_DEVELOP` with `ACTVT` 01 and 02
-    as well.
+    generate a temporary class `ZCL_ERPL_REV_CLI_*`, which needs `S_DEVELOP` and
+    `S_ABPLNGVS` with `ACTVT` 01 and 02 as well.
 - **Every load needs the right to display its source**, for the user in whose name
   it runs: the one who starts the driver or a report, or the user of the background
   job. The rights are those of `SE16`, either one is enough:

@@ -58,7 +58,8 @@ their watermark/position on the first cycle.
 
 For **CDS views** with `@Analytics.dataExtraction.enabled: true`, erpl-rev can
 extract through SAP's own DHAPE engine instead of Open SQL. Prerequisites
-before registering: an APE-capable S/4 (DHAPE engine present), the extraction
+before registering: an APE-capable S/4 (DHAPE engine present; all other methods
+work without it, and registering says so when it is missing), the extraction
 annotations on the view (plus `...delta.changeDataCapture.automatic: true`
 for APE_DELTA), working CDC background jobs (`S_DHCDC*` authorisations), a
 C1-released view — or `--allow-unreleased` as a development/test escape hatch
