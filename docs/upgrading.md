@@ -115,7 +115,9 @@ upgrade each server. There is nothing to migrate. `setup` writes the objects tha
 differ or are missing. It regenerates the function modules if some are missing,
 if no server answers and no other one is there, or if `ZCL_ERPL_REV_MKFM`
 changed and no other server is there. With another server there it tells you to
-run that class yourself. It changes an existing `ERPL_REV` destination only with
+run that class yourself. Saved report variants keep working: in a variant saved
+before, the new field **Destination** means `ERPL_REV` and **Target may shrink** is
+off. `setup` changes an existing `ERPL_REV` destination only with
 `--program-id` or `--gwserv`. `setup --destination` never writes over the shared
 objects. Releases before 2026.12.27 did not upgrade a working system at all.
 A second server is added with

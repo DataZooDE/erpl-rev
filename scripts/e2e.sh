@@ -369,7 +369,7 @@ suite console ZCL_ERPL_REV_CONSOLETEST abap/zcl_erpl_rev_consoletest.abap CONSOL
   "arbitrary SQL to arbitrary result column names, without a dump"
 
 
-suite slt ZCL_ERPL_REV_SLTTEST abap/zcl_erpl_rev_slttest.abap SLT 37 "" \
+suite slt ZCL_ERPL_REV_SLTTEST abap/zcl_erpl_rev_slttest.abap SLT 43 "" \
   "projection, source filter, key retention, error safety"
 
 

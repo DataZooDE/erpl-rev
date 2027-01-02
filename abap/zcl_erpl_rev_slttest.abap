@@ -224,6 +224,32 @@ CLASS zcl_erpl_rev_slttest IMPLEMENTATION.
         what = 'async_count_parity'
         detail = |sap={ lv_sfall } duck={ row_count( 'slt_async' ) }| ).
 
+    " ============================================================ "
+    " 11) A LOAD DOES NOT EMPTY ITS TARGET: few rows, no rows, and  "
+    "     the same load when it is allowed.                         "
+    " ============================================================ "
+    zcl_erpl_rev_util=>query( `CREATE OR REPLACE TABLE slt_keep AS SELECT range AS i FROM range(1000000)` ).
+    DATA(rk) = zcl_erpl_rev_util=>replicate( iv_tab = 'SFLIGHT' iv_target = 'slt_keep' ).
+    ok( cond = xsdbool( rk-error CS 'slt_keep holds 1000000' ) what = 'keep_few_refused' detail = rk-error ).
+    rk = zcl_erpl_rev_util=>replicate( iv_tab = 'SFLIGHT' iv_target = 'slt_keep'
+                                       iv_where = `CARRID = '??'` ).
+    ok( cond = xsdbool( rk-error CS 'gave no rows' ) what = 'keep_none_refused' detail = rk-error ).
+    ok( cond = xsdbool( row_count( 'slt_keep' ) = 1000000 )
+        what = 'keep_untouched' detail = |duck={ row_count( 'slt_keep' ) }| ).
+    rk = zcl_erpl_rev_util=>replicate( iv_tab = 'SFLIGHT' iv_target = 'slt_keep'
+                                       iv_allow_empty = abap_true ).
+    ok( cond = xsdbool( rk-error IS INITIAL AND row_count( 'slt_keep' ) = lv_sfall )
+        what = 'keep_allowed' detail = |{ rk-error } duck={ row_count( 'slt_keep' ) }| ).
+
+    " ============================================================ "
+    " 12) PARALLEL LOAD CUT ON AN INT4 COLUMN.                      "
+    " ============================================================ "
+    DATA(rn) = zcl_erpl_rev_util=>replicate_parallel(
+                 iv_tab = 'SFLIGHT' iv_target = 'slt_int4' iv_part_col = 'SEATSMAX' iv_jobs = 2 ).
+    ok( cond = xsdbool( rn-error IS INITIAL ) what = 'int4_noerr' detail = rn-error ).
+    ok( cond = xsdbool( row_count( 'slt_int4' ) = lv_sfall )
+        what = 'int4_count_parity' detail = |sap={ lv_sfall } duck={ row_count( 'slt_int4' ) }| ).
+
     out->write( |SLT RESULT pass={ mv_pass } fail={ mv_fail }| ).
   ENDMETHOD.
 ENDCLASS.
