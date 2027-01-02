@@ -1170,6 +1170,12 @@ int RunReplicate(Options o) {
         std::fprintf(stderr, "erpl-rev replicate: --table is required.\n");
         return 2;
     }
+    // The portions are loaded into an empty target and have no common limit.
+    if (p.parallel && (!p.truncate || p.maxrows > 0)) {
+        std::fprintf(stderr, "erpl-rev replicate: %s does not go together with --parallel/--jobs.\n",
+                     p.truncate ? "--maxrows" : "--no-truncate");
+        return 2;
+    }
     if (p.target.empty()) {
         p.target = p.table;
         for (char &c : p.target) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -1185,6 +1191,8 @@ int RunReplicate(Options o) {
                 {"where", p.where}, {"cds_params", p.cds_params}, {"init", p.init},
                 {"mode", p.mode}, {"batch", std::to_string(p.batch)},
                 {"maxrows", std::to_string(p.maxrows)},
+                {"parallel", p.parallel ? "true" : "false"},
+                {"jobs", std::to_string(p.jobs)}, {"part_col", p.part_col},
                 {"truncate", p.truncate ? "true" : "false"},
                 {"allow_empty_reload", p.allow_empty ? "true" : "false"}});
             // The driver runs replicate synchronously inside the classrun, which

@@ -98,6 +98,13 @@ the rows in a target of 100 rows or more
 - `SNAPSHOT`, `APE_FULL` and `F` change with the server. `replicate` and `mass run`
   need the new ABAP objects as well (`erpl-rev setup`).
 
+## `replicate --parallel` loads in parallel
+
+`--parallel`, `--jobs` and `--part-col` had no effect when the command ran through the
+driver class, which is the normal way: the load ran in one job. Now they work, so such a
+command needs free background work processes in SAP. With `--no-truncate` or
+`--maxrows` they are refused. Upgrade the ABAP objects as well.
+
 ## Several servers at one SAP system
 
 Nothing to do for a single server: names, jobs and triggers stay as they are.

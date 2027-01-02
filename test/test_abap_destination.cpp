@@ -334,3 +334,15 @@ TEST_CASE("abap: a mass run compares what it loaded with the source", "[abap][dr
     CHECK(branch.find("is not complete", load) != std::string::npos);
     CHECK(branch.find("ls_mr-rows_affected < ", load) != std::string::npos);
 }
+
+TEST_CASE("abap: the driver loads in parallel when it is asked to", "[abap][driver]") {
+    const std::string body = Method("ZCL_ERPL_REV_CLIDRV", "execute");
+    const auto from = body.find("WHEN 'replicate'."), to = body.find("WHEN 'sync_register'.");
+    REQUIRE(from < to);
+    const std::string branch = body.substr(from, to - from);
+    for (const char *part : {"'parallel'", "'jobs'", "'part_col'", "pick_partition_col(",
+                             "recommend_jobs(", "replicate_parallel("}) {
+        INFO(part);
+        CHECK(Has(branch, part));
+    }
+}

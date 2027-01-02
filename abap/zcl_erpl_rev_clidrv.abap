@@ -199,22 +199,77 @@ CLASS zcl_erpl_rev_clidrv IMPLEMENTATION.
     TRY.
     CASE iv_verb.
       WHEN 'replicate'.
-        DATA(ls_r) = zcl_erpl_rev_util=>replicate(
-          iv_tab      = jstr( iv_json = iv_params iv_key = 'table' )
-          iv_target   = jstr( iv_json = iv_params iv_key = 'target' )
-          iv_columns  = jstr( iv_json = iv_params iv_key = 'columns' )
-          iv_where    = jstr( iv_json = iv_params iv_key = 'where' )
-          iv_params   = jstr( iv_json = iv_params iv_key = 'cds_params' )
-          iv_init     = jstr( iv_json = iv_params iv_key = 'init' )
-          iv_mode     = COND string( WHEN jstr( iv_json = iv_params iv_key = 'mode' ) IS INITIAL
-                                     THEN 'UPSERT' ELSE jstr( iv_json = iv_params iv_key = 'mode' ) )
-          iv_batch    = COND i( WHEN jint( iv_json = iv_params iv_key = 'batch' ) > 0
-                                THEN jint( iv_json = iv_params iv_key = 'batch' ) ELSE 50000 )
-          iv_maxrows  = jint( iv_json = iv_params iv_key = 'maxrows' )
-          iv_allow_empty = xsdbool(
-            jstr( iv_json = iv_params iv_key = 'allow_empty_reload' ) = 'true' )
-          iv_truncate = COND abap_bool( WHEN jstr( iv_json = iv_params iv_key = 'truncate' ) = 'false'
-                                        THEN abap_false ELSE abap_true ) ).
+        DATA ls_r TYPE zcl_erpl_rev_util=>ty_repl.
+        DATA lv_rj TYPE i.        " parallel jobs; 1 = serial
+        lv_rj = 1.
+        IF jstr( iv_json = iv_params iv_key = 'parallel' ) = 'true'.
+          DATA(lv_rt) = jstr( iv_json = iv_params iv_key = 'table' ).
+          DATA(lv_rw) = jstr( iv_json = iv_params iv_key = 'where' ).
+          DATA(lv_rp) = jstr( iv_json = iv_params iv_key = 'cds_params' ).
+          DATA(lv_rc) = jstr( iv_json = iv_params iv_key = 'part_col' ).
+          ev_error = zcl_erpl_rev_util=>check_source( iv_tab = lv_rt iv_params = lv_rp
+                                                      iv_where = lv_rw ).
+          IF ev_error IS NOT INITIAL. RETURN. ENDIF.
+          IF lv_rc IS INITIAL.
+            DATA(ls_rd) = zcl_erpl_rev_util=>describe_table(
+              iv_tab = lv_rt iv_target = jstr( iv_json = iv_params iv_key = 'target' )
+              iv_columns = `` ).
+            lv_rc = zcl_erpl_rev_util=>pick_partition_col( ls_rd-fields ).
+          ENDIF.
+          IF lv_rc IS INITIAL.
+            ev_error = |{ lv_rt } has no column of digits to cut it on; name one with | &&
+                       |--part-col, or load it without --parallel|.
+            RETURN.
+          ENDIF.
+          lv_rj = jint( iv_json = iv_params iv_key = 'jobs' ).
+          IF lv_rj <= 0.
+            DATA(lv_rf) = zcl_erpl_rev_util=>source_from( iv_tab = lv_rt iv_params = lv_rp ).
+            DATA lt_rw TYPE string_table.
+            DATA lv_rn TYPE i.
+            IF lv_rw IS NOT INITIAL. APPEND lv_rw TO lt_rw. ENDIF.
+            TRY.
+                SELECT COUNT(*) FROM (lv_rf) WHERE (lt_rw) INTO @lv_rn.
+              CATCH cx_root INTO DATA(lx_rn).
+                ev_error = |{ lv_rt } could not be counted: { lx_rn->get_text( ) }|.
+                RETURN.
+            ENDTRY.
+            " A small table is faster without jobs: then 1.
+            lv_rj = zcl_erpl_rev_util=>recommend_jobs(
+              iv_rows = lv_rn iv_cap = zcl_erpl_rev_util=>max_batch_jobs( ) ).
+          ENDIF.
+        ENDIF.
+        IF lv_rj > 1.
+          ls_r = zcl_erpl_rev_util=>replicate_parallel(
+            iv_tab      = lv_rt
+            iv_target   = jstr( iv_json = iv_params iv_key = 'target' )
+            iv_part_col = lv_rc
+            iv_jobs     = lv_rj
+            iv_columns  = jstr( iv_json = iv_params iv_key = 'columns' )
+            iv_where    = lv_rw
+            iv_init     = jstr( iv_json = iv_params iv_key = 'init' )
+            iv_batch    = COND i( WHEN jint( iv_json = iv_params iv_key = 'batch' ) > 0
+                                  THEN jint( iv_json = iv_params iv_key = 'batch' ) ELSE 50000 )
+            iv_params   = lv_rp
+            iv_allow_empty = xsdbool(
+              jstr( iv_json = iv_params iv_key = 'allow_empty_reload' ) = 'true' ) ).
+        ELSE.
+          ls_r = zcl_erpl_rev_util=>replicate(
+            iv_tab      = jstr( iv_json = iv_params iv_key = 'table' )
+            iv_target   = jstr( iv_json = iv_params iv_key = 'target' )
+            iv_columns  = jstr( iv_json = iv_params iv_key = 'columns' )
+            iv_where    = jstr( iv_json = iv_params iv_key = 'where' )
+            iv_params   = jstr( iv_json = iv_params iv_key = 'cds_params' )
+            iv_init     = jstr( iv_json = iv_params iv_key = 'init' )
+            iv_mode     = COND string( WHEN jstr( iv_json = iv_params iv_key = 'mode' ) IS INITIAL
+                                       THEN 'UPSERT' ELSE jstr( iv_json = iv_params iv_key = 'mode' ) )
+            iv_batch    = COND i( WHEN jint( iv_json = iv_params iv_key = 'batch' ) > 0
+                                  THEN jint( iv_json = iv_params iv_key = 'batch' ) ELSE 50000 )
+            iv_maxrows  = jint( iv_json = iv_params iv_key = 'maxrows' )
+            iv_allow_empty = xsdbool(
+              jstr( iv_json = iv_params iv_key = 'allow_empty_reload' ) = 'true' )
+            iv_truncate = COND abap_bool( WHEN jstr( iv_json = iv_params iv_key = 'truncate' ) = 'false'
+                                          THEN abap_false ELSE abap_true ) ).
+        ENDIF.
         ev_error  = ls_r-error.
         ev_result = |rows={ ls_r-rows_affected };seconds={ ls_r-seconds }|.
 
