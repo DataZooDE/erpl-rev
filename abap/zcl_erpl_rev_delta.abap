@@ -836,6 +836,9 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     " planner's backoff tests were passing against behaviour no runtime path
     " could reach.
     "
+    " Only once for a run: when the server refused the commit, it has written
+    " ERROR and counted already. A run starts as RUNNING.
+    "
     " active_run_id is cleared here too: an errored cycle no longer owns the
     " target, and leaving the token set would block every later claim.
     " fail_count is zeroed only by SUCCESS. It used to be zeroed by every
@@ -844,7 +847,7 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     " accumulated, and went straight back to full cadence.
     DATA(lv_fail) = COND string(
       WHEN iv_status = 'ERROR'
-      THEN |, fail_count = coalesce(fail_count,0) + 1, active_run_id = NULL|
+      THEN |, fail_count = coalesce(fail_count,0) + CASE WHEN status='ERROR' THEN 0 ELSE 1 END, active_run_id = NULL|
       WHEN iv_error IS NOT INITIAL
       THEN |, active_run_id = NULL|
       ELSE |, fail_count = 0, active_run_id = NULL| ).

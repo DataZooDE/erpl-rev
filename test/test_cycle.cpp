@@ -17,6 +17,7 @@
 #include <string>
 
 #include "control_schema.hpp"
+#include "abap_assets.hpp"
 #include "cycle.hpp"
 
 using namespace erpl_rev;
@@ -1405,4 +1406,33 @@ TEST_CASE("cycle: a reload with far fewer rows than the target is refused", "[cy
                           Catch::Matchers::ContainsSubstring("--allow-empty-reload"));
     CHECK(Scalar(con, "SELECT count(*) FROM zdelta_wm") == "200");
     CHECK(Scalar(con, "SELECT status FROM _erpl_rev_delta_state") == "ERROR");
+}
+
+TEST_CASE("cycle: one failed run is one failure", "[cycle]") {
+    // The server counts a commit that failed, and the ABAP side releases the same run
+    // afterwards. What release( ) adds is taken from the delivered source and run here.
+    std::string added;
+    for (const auto &a : erpl_rev::abap::ProductionAssets()) {
+        if (a.name != "ZCL_ERPL_REV_DELTA") continue;
+        const std::string text(a.text);
+        const auto at = text.find("METHOD release.");
+        REQUIRE(at != std::string::npos);
+        const auto from = text.find("|, fail_count = ", at) + 3;
+        added = text.substr(from, text.find("|", from) - from);
+    }
+    duckdb::DuckDB db(nullptr);
+    duckdb::Connection con(db);
+    Setup(con);
+    auto release = [&] { Exec(con, "UPDATE _erpl_rev_delta_state SET status='ERROR', " + added); };
+    auto fails = [&] { return Scalar(con, "SELECT fail_count FROM _erpl_rev_delta_state"); };
+
+    const auto b = cycle::Begin(con, "zdelta_wm", LoadType::Full, kReadStart);
+    Exec(con, "CREATE TABLE " + b.stage_table + "(id INTEGER, v VARCHAR, changed_at VARCHAR)");
+    CHECK_THROWS(cycle::Commit(con, "zdelta_wm", b.run_id, {0}));
+    release();
+    CHECK(fails() == "1");
+    // A run that failed in SAP is counted here only.
+    Exec(con, "UPDATE _erpl_rev_delta_state SET status='RUNNING'");
+    release();
+    CHECK(fails() == "2");
 }
