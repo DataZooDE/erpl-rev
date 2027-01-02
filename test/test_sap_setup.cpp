@@ -1061,6 +1061,29 @@ TEST_CASE("objects from before the server list: write, ask, run MKFM", "[setup][
                                 "create ZERPL_REV", "run ZCL_ERPL_REV_MKFM"});
 }
 
+TEST_CASE("setup that did its work ends well, also without a running server",
+          "[setup][standin]") {
+    // At the first setup no server can answer yet: it needs what setup creates.
+    StandIn sap;
+    sap.Has("ZCL_ERPL_REV_CDC", "old\n");
+    sap.Answer(Probe(ServerLine("ERPL_REV", 1, "-"), 1, static_cast<int>(FunctionModuleNames().size())));
+    std::ofstream mkfm(sap.dir / "run" / "ZCL_ERPL_REV_MKFM");
+    for (const auto &n : FunctionModuleNames()) mkfm << n << " tfdir subrc=0 fmode=R\n";
+    mkfm.close();
+    Options o = sap.Args();
+    o.assume_yes = true;
+    Said r = Call(RunSetup, o);
+    INFO(r.out);
+    CHECK(r.code == 0);
+    CHECK_THAT(r.out, ContainsSubstring("does not answer yet") && ContainsSubstring("erpl-rev doctor"));
+
+    // Two servers under one name is a fault, not a server that is still to come.
+    sap.Answer(Probe(ServerLine("ERPL_REV", 1, "-", true), 1, static_cast<int>(FunctionModuleNames().size())));
+    r = Call(RunSetup, o);
+    INFO(r.out);
+    CHECK(r.code != 0);
+}
+
 TEST_CASE("doctor says whether the user may start the driver class", "[setup][driver][standin]") {
     StandIn sap;
     const std::string healthy = Probe(ServerLine("ERPL_REV"), 1, 10);

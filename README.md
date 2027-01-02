@@ -176,7 +176,7 @@ erpl-rev setup                  # deploy, then try the round trip
 `setup` will deploy the ABAP and then say:
 
 ```
-Deployed, but the round trip did NOT complete yet. That is expected if the
+Setup is done. The server at ERPL_REV does not answer yet: start it, and if the
 server is not running, or if the gateway has not been told to accept the
 registration.
 ```
