@@ -41,7 +41,7 @@ std::string SyncHelpText(const std::string &sub) {
         return
             "erpl-rev sync create <target> --method M --source S --keys K [flags]\n"
             "  Register a sync target. Methods: SNAPSHOT, WATERMARK, INSERT_ONLY,\n"
-            "  CHANGEDOC, APE_FULL, APE_DELTA (CDC has its own `erpl-rev cdc` verb).\n"
+            "  CHANGEDOC, CDC (then `erpl-rev cdc provision`), APE_FULL, APE_DELTA.\n"
             "  --source S             SAP table, CDS entity (APE) or query.\n"
             "  --keys K               Comma-separated key columns.\n"
             "  --chg-col C            CHANGEDOC change-pointer column.\n"
@@ -80,7 +80,7 @@ std::string SyncHelpText(const std::string &sub) {
 
 bool IsSyncMethod(const std::string &method) {
     static const char *kMethods[] = {"SNAPSHOT", "WATERMARK", "INSERT_ONLY",
-                                     "CHANGEDOC", "APE_FULL", "APE_DELTA"};
+                                     "CHANGEDOC", "CDC", "APE_FULL", "APE_DELTA"};
     std::string upper = method;
     for (auto &c : upper)
         c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
@@ -631,13 +631,12 @@ static int SyncCreate(Options &o, const std::string &target) {
 
     // Before any consent prompt or SAP contact: a typo should cost an error,
     // not a password prompt and a persisted row that fails two steps later at
-    // run. CDC is refused here on purpose -- it has its own `erpl-rev cdc`
-    // verb and is not a runnable sync method.
+    // run.
     if (!IsSyncMethod(st.method)) {
         std::fprintf(stderr,
                      "erpl-rev sync create: unknown method '%s'.\n"
                      "  Valid methods: SNAPSHOT, WATERMARK, INSERT_ONLY, CHANGEDOC, "
-                     "APE_FULL, APE_DELTA.\n",
+                     "CDC, APE_FULL, APE_DELTA.\n",
                      st.method.c_str());
         return 2;
     }

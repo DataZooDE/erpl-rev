@@ -743,7 +743,7 @@ TEST_CASE("setup writes only what differs or is missing, in asset order", "[setu
     const Plan p = MakePlan(d, DefaultOptions());
     CHECK(p.blocked.empty());
     CHECK(p.deploy_objects);
-    CHECK(p.objects == Names{"ZCL_ERPL_REV_UTIL", "ZCL_ERPL_REV_DELTA", "ZCL_ERPL_REV_CDC"});
+    CHECK(p.objects == Names{"ZCL_ERPL_REV_UTIL", "ZCL_ERPL_REV_CDC", "ZCL_ERPL_REV_DELTA"});
     CHECK_FALSE(p.ask_again);
     CHECK_FALSE(p.run_mkfm);
     CHECK_FALSE(p.run_setup_class);

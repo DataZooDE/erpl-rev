@@ -281,11 +281,8 @@ FORM run_planned_cycles USING iv_plan TYPE string.
     FIND PCRE '"load_type"\s*:\s*"([^"]*)"' IN lv_obj SUBMATCHES lv_load.
     IF lv_load IS INITIAL. lv_load = 'D'. ENDIF.
     " The plan has always said which METHOD each cycle is, and nothing read it:
-    " every planned cycle went to zcl_erpl_rev_delta=>run, the watermark and
-    " snapshot entry point. So even once the planner started returning trigger
-    " targets they were run through the wrong door -- the trigger tier was
-    " never driven by the daemon at all, and its cycles only ever happened
-    " because a test called zcl_erpl_rev_cdc=>run itself.
+    " every planned cycle went through the watermark and snapshot code. A
+    " trigger target needs its own handling below, as its work is never detached.
     DATA lv_method TYPE string.
     CLEAR lv_method.
     FIND PCRE '"method"\s*:\s*"([^"]*)"' IN lv_obj SUBMATCHES lv_method.
@@ -312,7 +309,9 @@ FORM run_planned_cycles USING iv_plan TYPE string.
       " the wrong thing. A trigger cycle is a staged read of what the triggers
       " have already captured -- small by construction -- so it belongs on the
       " tick thread.
-      DATA(ls_cdc) = zcl_erpl_rev_cdc=>run( lv_target ).
+      " Through run( ) for the lease: the periodic job may come to this target too,
+      " and two cycles would use one stage.
+      DATA(ls_cdc) = zcl_erpl_rev_delta=>run( lv_target ).
       IF ls_cdc-error IS NOT INITIAL.
         WRITE: / |DAEMON CDC { lv_target }: { ls_cdc-error }|.
       ENDIF.

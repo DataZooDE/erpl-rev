@@ -146,7 +146,8 @@ Look at `lv_error`: empty means the triggers are gone.
 
 Step 3 above is for a job you schedule yourself. Register the target with
 `method = 'CDC'` and a micro cadence, and the daemon runs the cycles instead — nobody
-calls `run` at all:
+calls `run` at all. The periodic job (`sync schedule`) and `sync run` drive such a target
+too; the lease of the target keeps two cycles apart.
 
 ```abap
 zcl_erpl_rev_delta=>register( VALUE #(

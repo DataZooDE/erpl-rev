@@ -5,8 +5,10 @@
 // they show that no place was forgotten, not that the code compiles or works.
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <regex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "abap_assets.hpp"
@@ -361,4 +363,19 @@ TEST_CASE("abap: a refused APE_FULL run leaves no subscription behind", "[abap][
     REQUIRE(stop != std::string::npos);
     REQUIRE(erase != std::string::npos);
     CHECK(body.find("RETURN.", stop) > erase);
+}
+
+TEST_CASE("abap: a trigger target runs wherever a target is run", "[abap][cdc]") {
+    // sync run, the periodic job and the daemon: all through this method, so the
+    // lease keeps two of them from using one stage.
+    const std::string run = Method("ZCL_ERPL_REV_DELTA", "run");
+    const auto cdc = run.find("zcl_erpl_rev_cdc=>run(");
+    REQUIRE(cdc != std::string::npos);
+    CHECK(run.find("try_lease(") < cdc);
+    CHECK_FALSE(Has(Source("Z_ERPL_REV_DAEMON"), "zcl_erpl_rev_cdc=>run("));
+    // Setup creates and activates one object after the other.
+    std::vector<std::string_view> order;
+    for (const auto &a : erpl_rev::abap::ProductionAssets()) order.push_back(a.name);
+    CHECK(std::find(order.begin(), order.end(), "ZCL_ERPL_REV_CDC") <
+          std::find(order.begin(), order.end(), "ZCL_ERPL_REV_DELTA"));
 }

@@ -928,6 +928,18 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
       WHEN 'INSERT_ONLY'. rs = run_insert_only( ls_state ).
       WHEN 'CHANGEDOC'.   rs = run_changedoc( ls_state ).
       WHEN 'SNAPSHOT'.    rs = run_snapshot( ls_state ).
+      WHEN 'CDC'.
+        " Triggers: the server writes state and statistics of a good cycle.
+        DATA(ls_cdc) = zcl_erpl_rev_cdc=>run( CONV string( iv_target ) ).
+        rs-error = ls_cdc-error.
+        rs-ins   = ls_cdc-ins.
+        rs-upd   = ls_cdc-upd.
+        rs-del   = ls_cdc-del.
+        rs-rows  = ls_cdc-ins + ls_cdc-upd + ls_cdc-del.
+        IF rs-error IS INITIAL.
+          rs-server_committed = abap_true.
+          release( iv_target = iv_target iv_status = 'IDLE' ).
+        ENDIF.
       WHEN 'APE_FULL'.    rs = run_ape_full( ls_state ).
       WHEN 'APE_DELTA'.   rs = run_ape_delta( ls_state ).
       WHEN OTHERS.        rs-error = |unknown delta method { ls_state-method }|.
@@ -1989,7 +2001,10 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
       |coalesce(fail_count,0) AS fail_count | &&
       |FROM _erpl_rev_delta_state WHERE cadence <> 'manual' | &&
       |AND coalesce(status,'') <> 'BLOCKED' | &&
-      |AND (parked_until IS NULL OR parked_until <= now())| ).
+      |AND (parked_until IS NULL OR parked_until <= now()) | &&
+      " Triggers that are not set up, or broken: cdc status says which.
+      |AND (method <> 'CDC' OR target IN (SELECT target FROM _erpl_rev_cdc | &&
+      |WHERE status IN ('SEEDED','ACTIVE')))| ).
     IF ls-error IS NOT INITIAL OR ls-row_count = 0. RETURN. ENDIF.
     TYPES: BEGIN OF ty_d, target TYPE string, cadence TYPE string, status TYPE string,
                           age TYPE f, lease_age TYPE f, fail_count TYPE i, END OF ty_d.

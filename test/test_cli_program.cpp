@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -378,5 +379,34 @@ TEST_CASE("program: replicate refuses parallel options that would do nothing", "
         CHECK(r.code == 2);
         CHECK_THAT(r.out, ContainsSubstring(with[0]) && ContainsSubstring("--parallel"));
     }
+}
+
+TEST_CASE("program: the commands of docs/cdc.md are taken", "[program][cdc]") {
+    Home h;
+    const auto file = h.File("q.duckdb", "ERPL_REV");
+    // As the page shows them, the part that SAP executes apart.
+    std::ifstream in(std::string(ERPL_REV_SOURCE_DIR) + "/docs/cdc.md");
+    std::string line, all;
+    int seen = 0;
+    while (std::getline(in, line)) {
+        while (!line.empty() && line.back() == '\\') {
+            line.pop_back();
+            std::string more;
+            std::getline(in, more);
+            line += more;
+        }
+        if (line.rfind("erpl-rev sync ", 0) != 0 && line.rfind("erpl-rev cdc ", 0) != 0 &&
+            line.rfind("erpl-rev replicate ", 0) != 0) continue;
+        std::vector<std::string> args;
+        std::istringstream words(line.substr(0, line.find(" #")));
+        for (std::string w; words >> w;) args.push_back(w);
+        args.erase(args.begin());
+        args.insert(args.end(), {"--yes", "--queue-only", "--db", file});
+        const Run r = h.Program(args);
+        INFO(line << "\n" << r.out);
+        CHECK(r.code == 3);   // queued, not run
+        ++seen;
+    }
+    CHECK(seen >= 4);
 }
 #endif
