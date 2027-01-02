@@ -118,9 +118,8 @@ methods.
 - **Without it:** `setup` leaves the class out and says so. The other methods work.
   This was tried with the engine's names taken out of the source, not on an ECC
   system.
-- **If you import a transport** into a system without the engine, take
-  `ZCL_ERPL_REV_APE` out of the request. Otherwise the import reports an error for
-  this one class.
+- **For a transport** into a system without the engine, delete `ZCL_ERPL_REV_APE`
+  from the request's object list in SE09 before you release it.
 
 ## A load no longer tries to read and send at the same time
 

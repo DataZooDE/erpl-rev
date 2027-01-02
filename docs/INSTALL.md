@@ -110,9 +110,11 @@ The transport carries the same **fifteen** objects `erpl-rev setup` deploys — 
 list is checked against `ZCL_ERPL_REV_FOOTPRINT`'s by
 `scripts/check-transport-complete.sh`, which CI runs, so the two cannot drift. That
 includes `ZCL_ERPL_REV_CLIDRV`, which is what lets the CLI work without
-`S_DEVELOP`, and `ZCL_ERPL_REV_DIAG`, the smoke test in step 4. For a system without
-SAP's replication engine (DHAPE), such as ECC, take `ZCL_ERPL_REV_APE` out of the
-request: SAP cannot activate it there, and nothing else needs it.
+`S_DEVELOP`, and `ZCL_ERPL_REV_DIAG`, the smoke test in step 4. A system without SAP's
+replication engine (DHAPE), such as ECC, cannot activate `ZCL_ERPL_REV_APE`, and
+nothing else needs it. So for such a system, delete that class from the request's
+object list in SE09 before you release the request. A released request cannot be
+changed.
 
 ### 1a. With filesystem access to the SAP transport directory (preferred)
 ```

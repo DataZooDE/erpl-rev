@@ -872,7 +872,9 @@ case "$1 $2" in
     n=$3
     while [ "$1" != --file ]; do shift; done
     cp "$2" "$d/written_$n"
-    [ -f "$d/refuse_$n" ] && { echo "Error: type DHAPE_T_GRAPH_MSG is unknown"; exit 1; }
+    [ -f "$d/locked_$n" ] && { echo "Error: LockObject (HTTP 403)"; echo "  Object is being edited"; exit 1; }
+    [ -f "$d/refuse_$n" ] && { echo "Source written: $n"; echo "Activation completed with 1 error(s)"
+      echo "  Activation was cancelled."; echo "  $n main:9:1: Type \"DHAPE_T_GRAPH_MSG\" is unknown."; exit 1; }
     echo Activated ;;
   "object run") cat "$d/run/$3" ;;
 esac
@@ -1062,13 +1064,72 @@ TEST_CASE("setup goes on when only the engine class is not activated", "[setup][
     INFO(r.out);
     CHECK(r.code == 0);
     CHECK_THAT(r.out, ContainsSubstring("note ZCL_ERPL_REV_APE") &&
-                          ContainsSubstring("DHAPE_T_GRAPH_MSG is unknown") &&
+                          ContainsSubstring("\"DHAPE_T_GRAPH_MSG\" is unknown") &&
                           ContainsSubstring("APE_FULL and APE_DELTA cannot run here"));
     // Any other object still fails the run.
     sap.Has("ZCL_ERPL_REV_CDC", "old\n");
     std::ofstream(sap.dir / "refuse_ZCL_ERPL_REV_CDC") << "x";
     r = Call(RunSetup, o);
     CHECK(r.code == 1);
+}
+
+TEST_CASE("only an engine that does not fit the class is no fault", "[setup][ape][standin]") {
+    StandIn sap;
+    Options o = sap.Args();
+    o.assume_yes = true;
+    // Not a word about the engine: somebody has the class open, or may not write it.
+    fs::remove(sap.dir / "sap" / "ZCL_ERPL_REV_APE");
+    std::ofstream(sap.dir / "locked_ZCL_ERPL_REV_APE") << "x";
+    Said r = Call(RunSetup, o);
+    INFO(r.out);
+    CHECK(r.code == 1);
+    CHECK_THAT(r.out, ContainsSubstring("FAIL ZCL_ERPL_REV_APE") &&
+                          ContainsSubstring("Object is being edited"));
+    // The class worked here before, so its targets stop: that is a fault.
+    fs::remove(sap.dir / "locked_ZCL_ERPL_REV_APE");
+    sap.Has("ZCL_ERPL_REV_APE", "CLASS zcl_erpl_rev_ape IMPLEMENTATION.\n  METHOD run.\n  ENDMETHOD.\n");
+    std::ofstream(sap.dir / "refuse_ZCL_ERPL_REV_APE") << "x";
+    r = Call(RunSetup, o);
+    CHECK(r.code == 1);
+    CHECK_THAT(r.out, ContainsSubstring("FAIL ZCL_ERPL_REV_APE"));
+}
+
+TEST_CASE("an engine class that was never active counts as missing", "[setup][ape][standin]") {
+    // What SAP gives as the active source after a first activation that failed.
+    StandIn sap;
+    sap.Has("ZCL_ERPL_REV_APE", "class ZCL_ERPL_REV_APE definition\r\n  public\r\n  create private .\r\n"
+                                "ENDCLASS.\r\nCLASS ZCL_ERPL_REV_APE IMPLEMENTATION.\r\nENDCLASS.");
+    Said r = Call(RunDoctor, sap.Args());
+    INFO(r.out);
+    CHECK_THAT(r.out, ContainsSubstring("1 missing: ZCL_ERPL_REV_APE") &&
+                          !ContainsSubstring("of another version"));
+    // It keeps nobody from a server of their own; another missing object does.
+    Options o = DefaultOptions();
+    o.destination = o.program_id = "ERPL_REV_QA";
+    Diagnosis d = Seen(Probe(ServerLine("ERPL_REV") + ServerLine("ERPL_REV_QA", 2), 2), "ERPL_REV_QA");
+    d.missing = {"ZCL_ERPL_REV_APE"};
+    CHECK(MakePlan(d, o).blocked == "");
+    d.missing.push_back("ZCL_ERPL_REV_CDC");
+    CHECK_THAT(MakePlan(d, o).blocked, ContainsSubstring("run plain `erpl-rev setup` once"));
+    // Left by a transport in a system without the engine: nothing is missing.
+    std::ofstream(sap.dir / "no_engine") << "x";
+    r = Call(RunDoctor, sap.Args());
+    CHECK_THAT(r.out, !ContainsSubstring("missing: ") &&
+                          ContainsSubstring("ZCL_ERPL_REV_APE is left out"));
+}
+
+TEST_CASE("a bare system without the engine hears that its class is left out",
+          "[setup][ape][standin]") {
+    StandIn sap;
+    fs::remove_all(sap.dir / "sap");
+    fs::create_directories(sap.dir / "sap");
+    std::ofstream(sap.dir / "no_engine") << "x";
+    Options o = sap.Args();
+    o.dry_run = true;
+    const Said r = Call(RunSetup, o);
+    INFO(r.out);
+    CHECK_THAT(r.out, ContainsSubstring("ZCL_ERPL_REV_APE is left out") &&
+                          ContainsSubstring("APE_FULL and APE_DELTA cannot run here"));
 }
 
 TEST_CASE("setup refuses newer objects, unread ones and a second server's",

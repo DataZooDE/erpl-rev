@@ -873,7 +873,7 @@ long long DuckDbBridge::IngestBxml(const std::string &target,
                                    const std::string &ddl,
                                    const std::string &op_col) {
     // Own connection: the appended package and the statement that consumes it
-    // run on it, so concurrent ingests (async pipeline / partitioned loads)
+    // run on it, so concurrent ingests (the jobs of a partitioned load)
     // don't collide and don't serialize.
     // The package may arrive gzip-framed (the ABAP side compresses wide payloads;
     // see src/payload.hpp). Inflating here rather than in the RFC handler keeps

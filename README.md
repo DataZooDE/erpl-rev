@@ -92,7 +92,7 @@ by batch size, and loads are restartable and idempotent
 
 - **No SLT, no SDI, no Data Services, no add-on** — a transport (package `ZERPL_CORE`)
   plus a registered RFC server. No core modification, no HANA license, no BTP.
-  For NetWeaver ABAP 7.40 and later (ECC, S/4HANA, BW/4HANA). The two `APE_*`
+  Written for NetWeaver ABAP 7.40 and later, tested on S/4HANA. The two `APE_*`
   methods need SAP's replication engine, which ECC does not have.
 - **Reads what you model** — tables, CDS views (keys auto-detected), BW/HANA calc
   views (`"_SYS_BIC"."pkg/CV"`) — semantics intact, not raw dumps.

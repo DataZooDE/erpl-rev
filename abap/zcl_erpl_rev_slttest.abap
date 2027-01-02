@@ -211,24 +211,40 @@ CLASS zcl_erpl_rev_slttest IMPLEMENTATION.
         what = 'format_fields_short_name' detail = |first={ VALUE #( lines_[ 1 ] OPTIONAL ) }| ).
 
     " ============================================================ "
-    " 10) ASYNC PIPELINE: a tiny batch forces several packages      "
-    "     (1 sync + N async, ingested out of order while the next   "
-    "     package is read) — every row must still land exactly.     "
+    " 10) SEVERAL PACKAGES, one after the other: every row lands,    "
+    "     the init SQL goes with the first package only, and a      "
+    "     package that fails ends the load.                         "
     " ============================================================ "
     SELECT COUNT(*) FROM sflight INTO @DATA(lv_sfall).
+    zcl_erpl_rev_util=>query( `CREATE OR REPLACE TABLE slt_init(n INTEGER)` ).
     DATA(ra) = zcl_erpl_rev_util=>replicate(
-                 iv_tab = 'SFLIGHT' iv_target = 'slt_async'
-                 iv_init = 'SET threads TO 1;' iv_batch = 25 ).
-    ok( cond = xsdbool( ra-error IS INITIAL ) what = 'async_repl_noerr' detail = ra-error ).
-    ok( cond = xsdbool( lv_sfall > 25 AND row_count( 'slt_async' ) = lv_sfall )
-        what = 'async_count_parity'
-        detail = |sap={ lv_sfall } duck={ row_count( 'slt_async' ) }| ).
+                 iv_tab = 'SFLIGHT' iv_target = 'slt_pkgs'
+                 iv_init = 'INSERT INTO slt_init VALUES (1);' iv_batch = 25 ).
+    ok( cond = xsdbool( ra-error IS INITIAL ) what = 'packages_noerr' detail = ra-error ).
+    ok( cond = xsdbool( lv_sfall > 25 AND row_count( 'slt_pkgs' ) = lv_sfall )
+        what = 'packages_count_parity'
+        detail = |sap={ lv_sfall } duck={ row_count( 'slt_pkgs' ) }| ).
+    ok( cond = xsdbool( row_count( 'slt_init' ) = 1 )
+        what = 'packages_init_once' detail = |init ran { row_count( 'slt_init' ) } times| ).
+    " One row of the second carrier is there already, and the key is unique.
+    zcl_erpl_rev_util=>query(
+      `CREATE OR REPLACE TABLE slt_stop AS SELECT * FROM slt_pkgs WHERE carrid = ` &&
+      `(SELECT min(carrid) FROM slt_pkgs WHERE carrid > (SELECT min(carrid) FROM slt_pkgs)) LIMIT 1; ` &&
+      `CREATE UNIQUE INDEX slt_stop_u ON slt_stop(mandt, carrid, connid, fldate)` ).
+    ra = zcl_erpl_rev_util=>replicate( iv_tab = 'SFLIGHT' iv_target = 'slt_stop' iv_mode = 'INSERT'
+                                       iv_truncate = abap_false iv_create = abap_false iv_batch = 5 ).
+    ok( cond = xsdbool( ra-error IS NOT INITIAL AND ra-rows_affected > 0 )
+        what = 'packages_later_error' detail = |[{ ra-error }] after { ra-rows_affected } rows| ).
+    DATA(lv_after) = row_count( `slt_stop WHERE carrid > (SELECT min(carrid) FROM slt_pkgs ` &&
+      `WHERE carrid > (SELECT min(carrid) FROM slt_pkgs))` ).
+    ok( cond = xsdbool( row_count( 'slt_stop' ) > 1 AND lv_after = 0 )
+        what = 'packages_error_ends_load' detail = |{ lv_after } rows came after it| ).
 
     " ============================================================ "
     " 11) A LOAD DOES NOT EMPTY ITS TARGET: few rows, no rows, and  "
     "     the same load when it is allowed.                         "
     " ============================================================ "
-    zcl_erpl_rev_util=>query( `CREATE OR REPLACE TABLE slt_keep AS SELECT a.* FROM slt_async a, range(10)` ).
+    zcl_erpl_rev_util=>query( `CREATE OR REPLACE TABLE slt_keep AS SELECT a.* FROM slt_pkgs a, range(10)` ).
     DATA(lv_kept) = 10 * lv_sfall.
     DATA(rk) = zcl_erpl_rev_util=>replicate( iv_tab = 'SFLIGHT' iv_target = 'slt_keep' ).
     ok( cond = xsdbool( rk-error CS |slt_keep holds { lv_kept }| ) what = 'keep_few_refused' detail = rk-error ).

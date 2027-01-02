@@ -254,6 +254,11 @@ CLASS zcl_erpl_e2e_dest IMPLEMENTATION.
       CALL FUNCTION 'RFC_MODIFY_TCPIP_DESTINATION'
         EXPORTING destination = '$DEST' action = 'I' program = '$DEST'
                   gwservice = 'sapgw00' method = 'R' EXCEPTIONS OTHERS = 9.
+      " Not made here, so not ours to delete at the end.
+      IF sy-subrc <> 0.
+        out->write( |DEST FAILED subrc={ sy-subrc }| ).
+        RETURN.
+      ENDIF.
     ELSE.
       CALL FUNCTION 'RFC_MODIFY_TCPIP_DESTINATION'
         EXPORTING destination = '$DEST' action = 'D' EXCEPTIONS OTHERS = 9.
@@ -472,7 +477,7 @@ suite console ZCL_ERPL_REV_CONSOLETEST abap/zcl_erpl_rev_consoletest.abap CONSOL
   "arbitrary SQL to arbitrary result column names, without a dump"
 
 
-suite slt ZCL_ERPL_REV_SLTTEST abap/zcl_erpl_rev_slttest.abap SLT 43 "" \
+suite slt ZCL_ERPL_REV_SLTTEST abap/zcl_erpl_rev_slttest.abap SLT 46 "" \
   "projection, source filter, key retention, error safety"
 
 
@@ -557,6 +562,11 @@ suite watermark ZCL_ERPL_REV_WMTEST abap/zcl_erpl_rev_wmtest.abap WM 15 "" \
 #
 # A soak that can only run for its full length never gets run, and one that can
 # only run short is not a soak.
+#
+# The daemon runs every target that is due, and earlier suites leave some. One
+# cycle of an APE target takes a minute, which would count as a stall.
+cli sql "UPDATE _erpl_rev_delta_state SET cadence='manual'" >/dev/null 2>&1 \
+  || fail "could not take the earlier suites' targets off the daemon"
 suite soak ZCL_ERPL_REV_SOAKTEST abap/zcl_erpl_rev_soaktest.abap SOAK 6 "@soak" \
   "the daemon under continuous change: no stall, no parking, nothing lost"
 

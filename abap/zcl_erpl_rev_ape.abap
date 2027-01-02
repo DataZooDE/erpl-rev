@@ -86,13 +86,15 @@ CLASS zcl_erpl_rev_ape DEFINITION PUBLIC FINAL CREATE PUBLIC.
     "! with a telling error: an unrun GC leaves the wedge a cycle would trip on.
     CLASS-METHODS gc RETURNING VALUE(rv_error) TYPE string.
     "! Subscription id for (cds, subscriber_process) via the subscr.reader
-    "! admin graph (verified shape, erpl ape_subscriptions.cpp). '' = none:
-    "! the caller creates New. Only Replication-mode subscriptions resume (a
-    "! wrong-mode resume inherits server-side state, protocol §13).
+    "! admin graph (verified shape, erpl ape_subscriptions.cpp). Only
+    "! Replication-mode subscriptions resume (a wrong-mode resume inherits
+    "! server-side state, protocol §13). Both empty: there is none, and the
+    "! caller creates New. ev_error: SAP did not give the list, so nobody knows.
     CLASS-METHODS find_subscription
-      IMPORTING iv_cds TYPE csequence
-                iv_sub TYPE csequence
-      RETURNING VALUE(rv_id) TYPE string.
+      IMPORTING iv_cds   TYPE csequence
+                iv_sub   TYPE csequence
+      EXPORTING ev_id    TYPE string
+                ev_error TYPE string.
     "! Harvest a created graph's uuid: ev_graph_uuid when the engine fills it,
     "! else the "Graph UUID is <32 hex>." message text (this release leaves the
     "! export empty). '' = the create failed, read the messages instead.
@@ -199,7 +201,7 @@ CLASS zcl_erpl_rev_ape IMPLEMENTATION.
           WHERE ('RELEASEDOBJECTTYPE = ''CDS_STOB'' AND RELEASEDOBJECTNAME = @LV_APE_ENTITY')
           INTO @lv_ape_relstate.
       CATCH cx_sy_dynamic_osql_error.
-        CLEAR lv_ape_relstate.
+        lv_ape_relstate = 'unknown, this system has no catalogue of released APIs'.
     ENDTRY.
     IF lv_ape_relstate <> 'RELEASED'.
       IF is_state-allow_unreleased = 'true'.
@@ -224,7 +226,13 @@ CLASS zcl_erpl_rev_ape IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD drop_subscription.
-    DATA(lv_subid) = find_subscription( iv_cds = iv_cds iv_sub = iv_sub ).
+    find_subscription( EXPORTING iv_cds = iv_cds iv_sub = iv_sub
+                       IMPORTING ev_id = DATA(lv_subid) ev_error = DATA(lv_why) ).
+    IF lv_why IS NOT INITIAL.
+      rv_note = |erase unverified, { lv_why }; look for { iv_sub } on { iv_cds } | &&
+                |in DHAPE_SUBSCR; state dropped|.
+      RETURN.
+    ENDIF.
     IF lv_subid IS INITIAL.
       rv_note = |no live subscription; state dropped|.
       RETURN.
@@ -429,7 +437,8 @@ CLASS zcl_erpl_rev_ape IMPLEMENTATION.
     " The reader admin graph returns {"subscriptions":[{subscriptionID,
     " field1 (CDS), field2 (mode), description (name), ...}]} on its string
     " outport. Chunks are concatenated whole before parsing, so a payload
-    " split across packages still parses.
+    " split across packages still parses. Without any subscription it is {}.
+    CLEAR: ev_id, ev_error.
     DATA(lv_json) =
       `{"Attributes":{"graphid":"erpl_rev_subs","protocol":"v6",` &&
       `"graphkind":"user","multiplicity":"1"},` &&
@@ -443,7 +452,12 @@ CLASS zcl_erpl_rev_ape IMPLEMENTATION.
       EXPORTING iv_mode = 'C' iv_appid = 'ERPL_REV' iv_graph = lv_json
       IMPORTING ev_graph_uuid = lv_uuid et_msg = lt_m.
     lv_uuid = harvest_uuid( it_msg = lt_m iv_uuid = lv_uuid ).
-    IF lv_uuid IS INITIAL. RETURN. ENDIF.
+    IF lv_uuid IS INITIAL.
+      READ TABLE lt_m INTO DATA(ls_m) INDEX 1.
+      ev_error = |SAP did not list its subscriptions: { COND string(
+                   WHEN sy-subrc = 0 THEN ls_m-text ELSE 'no uuid, no message' ) }|.
+      RETURN.
+    ENDIF.
     TRY.
         DATA: lt_in TYPE dhape_t_graph_port, lt_nothing TYPE dhape_t_graph_msg,
               lt_pmsg TYPE dhape_t_graph_msg, lt_eport TYPE dhape_t_graph_port.
@@ -459,8 +473,15 @@ CLASS zcl_erpl_rev_ape IMPLEMENTATION.
           LOOP AT lt_eport INTO DATA(ls_ep).
             lv_payload = lv_payload && ls_ep-port_data.
           ENDLOOP.
+          LOOP AT lt_pmsg INTO DATA(ls_pm) WHERE ( type = 'E' OR type = 'F' OR type = 'A' ).
+            ev_error = |SAP did not list its subscriptions: { ls_pm-text }|.
+          ENDLOOP.
+          IF ev_error IS NOT INITIAL. EXIT. ENDIF.
           WAIT UP TO 1 SECONDS.
         ENDDO.
+        IF ev_error IS INITIAL AND lv_payload NS '{'.
+          ev_error = 'SAP did not list its subscriptions: no answer'.
+        ENDIF.
         TYPES: BEGIN OF ty_sub,
                  subscriptionid TYPE string,
                  field1         TYPE string,
@@ -484,11 +505,12 @@ CLASS zcl_erpl_rev_ape IMPLEMENTATION.
           TRANSLATE lv_got_mode TO UPPER CASE.
           IF lv_got_sub = lv_want_sub AND lv_got_cds = lv_want_cds AND
              lv_got_mode = 'REPLICATION'.
-            rv_id = ls_s-subscriptionid.
+            ev_id = ls_s-subscriptionid.
             EXIT.
           ENDIF.
         ENDLOOP.
-      CATCH cx_root ##NO_HANDLER.
+      CATCH cx_root INTO DATA(lx).
+        ev_error = |SAP did not list its subscriptions: { lx->get_text( ) }|.
     ENDTRY.
     stop_graph( lv_uuid ).
   ENDMETHOD.
@@ -524,8 +546,10 @@ CLASS zcl_erpl_rev_ape IMPLEMENTATION.
     " Resume the named subscription when it exists (no "already exists"
     " failure), else create it. The name travels unstated: DELTA resumes an
     " identity, FULL mints unique-per-scan names.
-    DATA(lv_subid) = find_subscription( iv_cds = is_state-source_from
-                                            iv_sub = zcl_erpl_rev_delta=>ape_sub_name( is_state-subscriber_process ) ).
+    find_subscription( EXPORTING iv_cds = is_state-source_from
+                                 iv_sub = zcl_erpl_rev_delta=>ape_sub_name( is_state-subscriber_process )
+                       IMPORTING ev_id = DATA(lv_subid) ev_error = rs-error ).
+    IF rs-error IS NOT INITIAL. RETURN. ENDIF.
     " A missing subscription means this cycle creates it: pre-data quiet is
     " then preparation (warn-bound), not an established drained stream (K).
     DATA(lv_created) = xsdbool( lv_subid IS INITIAL ).
@@ -812,8 +836,9 @@ CLASS zcl_erpl_rev_ape IMPLEMENTATION.
           IMPORTING et_msg = lt_m.
         rv_erased = abap_true.
         IF iv_cds IS NOT INITIAL AND iv_sub IS NOT INITIAL.
-          rv_erased = xsdbool( find_subscription( iv_cds = iv_cds
-                                                      iv_sub = iv_sub ) IS INITIAL ).
+          find_subscription( EXPORTING iv_cds = iv_cds iv_sub = iv_sub
+                             IMPORTING ev_id = DATA(lv_left) ev_error = DATA(lv_why) ).
+          rv_erased = xsdbool( lv_left IS INITIAL AND lv_why IS INITIAL ).
         ENDIF.
       CATCH cx_root ##NO_HANDLER.
     ENDTRY.

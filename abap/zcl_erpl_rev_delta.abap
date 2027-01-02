@@ -1219,7 +1219,7 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
 
   METHOD ape_not_called.
     rv_error = |{ c_ape } could not be called: { ix->get_text( ) }. | &&
-               |If it is not in SAP or not active, run erpl-rev setup|.
+               |Run erpl-rev setup and read what it says about this class|.
   ENDMETHOD.
 
   METHOD ape_sub_name.
@@ -1365,8 +1365,9 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
                         iv_sub  = ape_sub_name( ls_state-subscriber_process )
               RECEIVING rv_note = lv_note.
           CATCH cx_sy_dyn_call_error INTO DATA(lx_drop).
-            rv_msg = |ERROR: { iv_target }: drop refused, its subscription would stay in SAP. | &&
-                     |{ ape_not_called( lx_drop ) }|.
+            rv_msg = |ERROR: { iv_target }: drop refused, its subscription | &&
+                     |{ ape_sub_name( ls_state-subscriber_process ) } on { ls_state-source_from } | &&
+                     |(table DHAPE_SUBSCR) would stay in SAP. { ape_not_called( lx_drop ) }|.
             RETURN.
         ENDTRY.
       ENDIF.
