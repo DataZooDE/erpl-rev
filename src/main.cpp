@@ -154,6 +154,7 @@ struct Cli {
     bool tunnel_target_set = false;
     int tunnel_local_port = 0;      // 0 => pick a free loopback port
     bool help = false;
+    bool version = false;
     bool smoke = false;
     bool no_telemetry = false;
     // setup / doctor
@@ -211,6 +212,7 @@ void PrintHelp() {
         "                           not sapgw00).\n"
         "  --tunnel-local-port <n>  Pin the near end. Default: a free loopback port,\n"
         "                           chosen at boot so nothing has to be kept in sync.\n\n"
+        "  --version                Print the version and exit.\n"
         "  --smoke                  Self-check: load + call the bundled RFC backend\n"
         "                           and DuckDB, print their versions, exit 0.\n"
         "                           Needs no SAP gateway (used by the CI smoke test).\n"
@@ -284,6 +286,10 @@ Cli ParseArgs(int argc, char **argv) {
             c.bad_args = true;
             return c;
         }
+    }
+    if (argc > 1 && std::string(argv[1]) == "--version") {
+        c.version = true;
+        return c;
     }
     for (int i = first; i < argc; i++) {
         std::string a = argv[i];
@@ -520,6 +526,7 @@ int main(int argc, char **argv) {
     Cli cli = ParseArgs(argc, argv);
     if (cli.bad_args) return 2;
     if (cli.help) { PrintHelp(); setup::PrintHelp(); cmd::PrintHelp(); return 0; }
+    if (cli.version) { std::printf("erpl-rev %s\n", ERPL_REV_VERSION); return 0; }
     if (cli.smoke) return RunSmoke();
     // setup/doctor run and exit, like --smoke: they never start the server.
     if (cli.verb == Verb::Doctor) return setup::RunDoctor(cli.setup);

@@ -424,4 +424,12 @@ TEST_CASE("program: sync schedule takes whole minutes only", "[program][args]") 
     CHECK(h.Program({"sync", "schedule", "--every", "5", "--yes", "--queue-only", "--db", file})
               .code == 3);   // queued, not run
 }
+
+TEST_CASE("program: --version prints one line and starts nothing", "[program][cli]") {
+    Home h;
+    const Run r = h.Program({"--version"});
+    CHECK(r.code == 0);
+    CHECK(r.out == std::string("erpl-rev ") + ERPL_REV_VERSION + "\n");
+    CHECK_THAT(h.Program({"--help"}).out, ContainsSubstring("--version"));
+}
 #endif
