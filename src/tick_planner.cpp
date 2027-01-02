@@ -81,6 +81,16 @@ TickPlan PlanTick(const std::vector<TargetRow> &targets, const std::vector<CdcRo
 
         if (t.parked_until_epoch > now_epoch) continue;
 
+        // After a failure it pauses, counted from the last ATTEMPT: last_run moves on success
+        // only, so a pause counted from there ends once and for all. At most an hour (or one
+        // interval), so that a repaired target is not out for days.
+        if (t.fail_count > 0 && t.status != "RUNNING") {
+            const double interval = CadenceSeconds(t.cadence);
+            const double pause = std::min(interval * (1 << std::min(t.fail_count, kMaxBackoffShift)),
+                                          std::max(interval, 3600.0));
+            if (now_epoch - t.lease_epoch < pause) continue;
+        }
+
         const CdcRow *c = cdc_for(t.target);
         double overdue = 0;
 

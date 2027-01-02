@@ -330,7 +330,8 @@ for sub-minute targets (APE targets use hourly or slower cadences).
 - `zcl_erpl_rev_delta=>run( iv_target )` runs one cycle for one target
   (lease → dispatch by method → commit watermark → release).
 - `zcl_erpl_rev_delta=>run_due( )` runs every **due** target (cadence elapsed since
-  `last_run_ts`, lease free).
+  `last_run_ts`, lease free). A target that is blocked, parked or
+  [paused after a failure](daemon.md) is left out.
 - **`Z_ERPL_REV_DELTA`** is the orchestration report: one tick (`p_once`, the default —
   the job step) or a `p_loop` watch loop (`p_secs` interval, `p_dur` duration) for
   sub-minute micro-batch during a demo.

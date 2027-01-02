@@ -72,7 +72,7 @@ settings first, internals after):
 | Worker budget | `max_workers` cycles per tick, most overdue first, ties broken by name | `--workers` at `daemon start`; symptom of too few is latency climbing on quiet targets |
 | Full-load share | a mass load cannot take every slot and starve the micro-cadence targets | automatic; symptom of pressure is slow micro targets during a mass load |
 | Trigger reservation | one slot is held for the trigger tier when it has work — its shadow rows only accumulate | automatic |
-| Backoff | after a failure the interval doubles, capped, so a broken target stops hammering SAP | automatic; `fail_count`/`last_error` show it |
+| Backoff | after a failure the target pauses, counted from the last attempt: two intervals, then four, up to an hour (or one interval if that is longer). `sync run <target>` does not wait | automatic; `fail_count`/`last_error` show it |
 | Parking | after enough consecutive failures a target is parked until `sync unpark` | `sync unpark` to release |
 | `BLOCKED` | a target whose registration cannot run is skipped entirely | fix the registration and re-register |
 

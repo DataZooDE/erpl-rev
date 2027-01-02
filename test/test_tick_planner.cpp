@@ -520,3 +520,29 @@ TEST_CASE("plan: a trigger target still runs on its cadence when nothing reports
     fresh.method = "CDC";
     CHECK_FALSE(Has(PlanTick({fresh}, {c}, Daemon(), kNow), "cdc"));
 }
+
+TEST_CASE("tick_planner: a failing target pauses after every try", "[plan]") {
+    // last_run moves on success only, so measured from there the pause was over for good.
+    for (const double last_success : {0.0, kNow - 999999}) {
+        auto t = T("broken", "micro:10", last_success);
+        t.status = "ERROR";
+        t.fail_count = 3;
+        t.lease_epoch = kNow - 79;
+        CHECK_FALSE(Has(PlanTick({t}, {}, Daemon(), kNow), "broken"));
+        t.lease_epoch = kNow - 81;
+        CHECK(Has(PlanTick({t}, {}, Daemon(), kNow), "broken"));
+    }
+    // At most an hour, or one interval where that is longer.
+    auto t = T("broken", "micro:600", 0);
+    t.fail_count = 30;
+    t.lease_epoch = kNow - 3599;
+    CHECK_FALSE(Has(PlanTick({t}, {}, Daemon(), kNow), "broken"));
+    t.lease_epoch = kNow - 3601;
+    CHECK(Has(PlanTick({t}, {}, Daemon(), kNow), "broken"));
+    t = T("broken", "nightly", 0);
+    t.fail_count = 6;
+    t.lease_epoch = kNow - 86399;
+    CHECK_FALSE(Has(PlanTick({t}, {}, Daemon(), kNow), "broken"));
+    t.lease_epoch = kNow - 86401;
+    CHECK(Has(PlanTick({t}, {}, Daemon(), kNow), "broken"));
+}

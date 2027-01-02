@@ -1977,16 +1977,20 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD due.
-    " Due = cadence elapsed since last_run_ts (or never run) and lease free.
+    " Due = cadence elapsed since last_run_ts (or never run) and lease free, and
+    " neither blocked, parked nor in the pause after a failure.
     " micro:<sec> -> <sec>; hourly -> 3600; nightly -> 86400; manual -> never.
     DATA(ls) = zcl_erpl_rev_util=>query(
       |SELECT target, cadence, status, | &&
       |coalesce(epoch(now()) - epoch(last_run_ts), 9.0e18) AS age, | &&
-      |coalesce(epoch(now()) - epoch(lease_ts), 9.0e18) AS lease_age | &&
-      |FROM _erpl_rev_delta_state WHERE cadence <> 'manual'| ).
+      |coalesce(epoch(now()) - epoch(lease_ts), 9.0e18) AS lease_age, | &&
+      |coalesce(fail_count,0) AS fail_count | &&
+      |FROM _erpl_rev_delta_state WHERE cadence <> 'manual' | &&
+      |AND coalesce(status,'') <> 'BLOCKED' | &&
+      |AND (parked_until IS NULL OR parked_until <= now())| ).
     IF ls-error IS NOT INITIAL OR ls-row_count = 0. RETURN. ENDIF.
     TYPES: BEGIN OF ty_d, target TYPE string, cadence TYPE string, status TYPE string,
-                          age TYPE f, lease_age TYPE f, END OF ty_d.
+                          age TYPE f, lease_age TYPE f, fail_count TYPE i, END OF ty_d.
     DATA lt TYPE STANDARD TABLE OF ty_d WITH EMPTY KEY.
     /ui2/cl_json=>deserialize( EXPORTING json = ls-rows CHANGING data = lt ).
     LOOP AT lt INTO DATA(ls_d).
@@ -1996,6 +2000,13 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
                              WHEN ls_d-cadence = 'nightly' THEN 86400
                              ELSE 86400 ).
       DATA(lv_busy) = xsdbool( ls_d-status = 'RUNNING' AND ls_d-lease_age < c_lease_ttl ).
+      " The pause of a failing target, as the daemon's planner has it: it doubles
+      " with each failure, up to an hour or one interval, from the last attempt.
+      IF ls_d-fail_count > 0 AND ls_d-status <> 'RUNNING'.
+        DATA(lv_pause) = lv_int * ipow( base = 2 exp = nmin( val1 = ls_d-fail_count val2 = 6 ) ).
+        IF lv_pause > 3600. lv_pause = COND f( WHEN lv_int > 3600 THEN lv_int ELSE 3600 ). ENDIF.
+        IF ls_d-lease_age < lv_pause. CONTINUE. ENDIF.
+      ENDIF.
       IF lv_busy = abap_false AND ls_d-age >= lv_int.
         APPEND ls_d-target TO rt.
       ENDIF.

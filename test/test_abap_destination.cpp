@@ -346,3 +346,10 @@ TEST_CASE("abap: the driver loads in parallel when it is asked to", "[abap][driv
         CHECK(Has(branch, part));
     }
 }
+
+TEST_CASE("abap: the periodic job pauses a failing target too", "[abap][schedule]") {
+    const std::string body = Method("ZCL_ERPL_REV_DELTA", "due");
+    CHECK(Has(body, "fail_count"));
+    CHECK(Has(body, "parked_until"));
+    CHECK(Has(body, "'BLOCKED'"));
+}
