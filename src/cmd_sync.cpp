@@ -763,7 +763,14 @@ static int SyncSchedule(Options &o) {
         std::fprintf(stderr, "erpl-rev sync schedule: --every <minutes> or --remove.\n");
         return 2;
     }
-    const long long minutes = every.empty() ? 1 : std::atoll(every.c_str());
+    // All of it, and nothing that the job could not be planned with.
+    const bool whole = every.size() <= 6 && every.find_first_not_of("0123456789") == std::string::npos;
+    const long long minutes = every.empty() ? 1 : (whole ? std::atoll(every.c_str()) : 0);
+    if (minutes < 1) {
+        std::fprintf(stderr, "erpl-rev sync schedule: --every %s is not a whole number of minutes "
+                             "from 1 on.\n", every.c_str());
+        return 2;
+    }
     const std::string job = cli::JobName(o.destination, "DELTA");
 
     if (!o.print_abap && !o.dry_run && (o.queue_only || DriverAvailable(o))) {

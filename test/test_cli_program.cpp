@@ -409,4 +409,19 @@ TEST_CASE("program: the commands of docs/cdc.md are taken", "[program][cdc]") {
     }
     CHECK(seen >= 4);
 }
+
+TEST_CASE("program: sync schedule takes whole minutes only", "[program][args]") {
+    Home h;
+    const auto file = h.File("q.duckdb", "ERPL_REV");
+    for (const std::string every : {"abc", "0", "-5", "5x", "1.5", "99999999999999999999"}) {
+        const Run r = h.Program({"sync", "schedule", "--every", every, "--yes", "--queue-only",
+                                 "--db", file});
+        INFO(every << ": " << r.out);
+        CHECK(r.code == 2);
+        CHECK_THAT(r.out, ContainsSubstring(every));
+    }
+    CHECK_THAT(Count(file, "_erpl_rev_cli_cmd"), ContainsSubstring(":0"));
+    CHECK(h.Program({"sync", "schedule", "--every", "5", "--yes", "--queue-only", "--db", file})
+              .code == 3);   // queued, not run
+}
 #endif
