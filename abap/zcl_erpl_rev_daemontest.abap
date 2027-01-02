@@ -70,7 +70,8 @@ CLASS zcl_erpl_rev_daemontest IMPLEMENTATION.
     CALL FUNCTION 'JOB_OPEN' EXPORTING jobname = c_jobname
       IMPORTING jobcount = rv_count EXCEPTIONS OTHERS = 1.
     IF sy-subrc <> 0. CLEAR rv_count. RETURN. ENDIF.
-    SUBMIT z_erpl_rev_daemon WITH p_secs = iv_secs WITH p_dur = iv_dur
+    SUBMIT z_erpl_rev_daemon WITH p_rfcd = zcl_erpl_rev_util=>gv_dest
+      WITH p_secs = iv_secs WITH p_dur = iv_dur
       VIA JOB c_jobname NUMBER rv_count AND RETURN.
     CALL FUNCTION 'JOB_CLOSE' EXPORTING jobcount = rv_count jobname = c_jobname
                                         strtimmed = abap_true EXCEPTIONS OTHERS = 1.

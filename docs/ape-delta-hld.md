@@ -225,7 +225,7 @@ negative matrix (AC-4). Definition of done = BRD §6 AC-1–AC-5 all green.
 
 ABAP drives DHAPE; there is no C++ outbound RFC client. The shim exposes
 `RfcOpenConnection`/`RfcPing` but no invoke surface, and the SDK is gone by
-policy, so graph I/O lives in `zcl_erpl_rev_delta=>run_ape_full` (create →
+policy, so graph I/O lives in `zcl_erpl_rev_ape=>run_full` (create →
 poll `ROUNDTRIP` → stop in one SAP session: session affinity by
 construction, protocol §9). Consequences:
 
@@ -342,7 +342,7 @@ safe as lossless". All eight are fixed below; the DoD suite gains APEDLTN
   unchanged.
 - FULL stall cap: 360 rowless polls after first data end the scan as an
   error (without `lastBatch` nothing merged, so clean would lie);
-  `ape_stop` still runs on every loop exit, so no graph leaks. The 60-poll
+  `stop_graph` still runs on every loop exit, so no graph leaks. The 60-poll
   pre-data timeout and its message are unchanged.
 - Shared rule: both loops terminate through the public pure
   `ape_poll_state` (headless-probed, no engine needed) instead of inline

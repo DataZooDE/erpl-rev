@@ -24,7 +24,7 @@ TEST_CASE("footprint: the delivered set is exactly the documented one", "[footpr
         "ZCL_ERPL_REV_DELTA",    "ZCL_ERPL_REV_CDC",     "ZCL_ERPL_REV_MKFM",
         "ZCL_ERPL_REV_SETUP",    "ZCL_ERPL_REV_DIAG",    "ZCL_ERPL_REV_CLIDRV",
         "Z_ERPL_REV_REPL_WORKER", "Z_ERPL_REV_REPLICATE", "Z_ERPL_REV_SQL",
-        "Z_ERPL_REV_DELTA",      "Z_ERPL_REV_DAEMON",
+        "Z_ERPL_REV_DELTA",      "Z_ERPL_REV_DAEMON",    "ZCL_ERPL_REV_APE",
     };
 
     std::vector<std::string> actual;

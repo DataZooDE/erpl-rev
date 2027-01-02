@@ -18,7 +18,7 @@ CLASS zcl_erpl_rev_ingest IMPLEMENTATION.
 
   METHOD query.
     DATA: lv_rows TYPE string, lv_cnt TYPE string, lv_err TYPE string, lv_msg TYPE c LENGTH 255.
-    CALL FUNCTION 'Z_DUCKDB_QUERY' DESTINATION 'ERPL_REV'
+    CALL FUNCTION 'Z_DUCKDB_QUERY' DESTINATION zcl_erpl_rev_util=>gv_dest
       EXPORTING iv_sql = sql
       IMPORTING ev_rows = lv_rows ev_row_count = lv_cnt ev_error = lv_err
       EXCEPTIONS system_failure = 1 MESSAGE lv_msg
@@ -28,7 +28,7 @@ CLASS zcl_erpl_rev_ingest IMPLEMENTATION.
 
   METHOD ingest.
     DATA: lv_aff TYPE string, lv_err TYPE string, lv_msg TYPE c LENGTH 255.
-    CALL FUNCTION 'Z_DUCKDB_INGEST' DESTINATION 'ERPL_REV'
+    CALL FUNCTION 'Z_DUCKDB_INGEST' DESTINATION zcl_erpl_rev_util=>gv_dest
       EXPORTING iv_target = 'zt000' iv_mode = mode iv_keys = 'mandt'
                 iv_parquet_out = '/tmp/erpl_rev_sap_export.parquet'
                 iv_data = data

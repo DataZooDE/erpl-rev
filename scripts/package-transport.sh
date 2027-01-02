@@ -36,6 +36,7 @@ CORE=(
   "ZCL_ERPL_REV_UTIL     CLAS zcl_erpl_rev_util.abap"
   "ZCL_ERPL_REV_CDC      CLAS zcl_erpl_rev_cdc.abap"
   "ZCL_ERPL_REV_DELTA    CLAS zcl_erpl_rev_delta.abap"
+  "ZCL_ERPL_REV_APE      CLAS zcl_erpl_rev_ape.abap"
   "ZCL_ERPL_REV_SETUP    CLAS zcl_erpl_rev_setup.abap"
   "ZCL_ERPL_REV_MKFM     CLAS zcl_erpl_rev_mkfm.abap"
   "ZCL_ERPL_REV_DIAG     CLAS zcl_erpl_rev_diag.abap"

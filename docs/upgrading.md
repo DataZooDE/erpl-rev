@@ -105,6 +105,29 @@ driver class, which is the normal way: the load ran in one job. Now they work, s
 command needs free background work processes in SAP. With `--no-truncate` or
 `--maxrows` they are refused. Upgrade the ABAP objects as well.
 
+## The APE methods are a class of their own
+
+`APE_FULL` and `APE_DELTA` use SAP's replication engine (DHAPE), which ECC and older
+S/4HANA releases do not have. Their code was in `ZCL_ERPL_REV_DELTA`, and there SAP
+could not activate that class, so no delta method worked at all. Now it is in
+`ZCL_ERPL_REV_APE`, and the delta class calls it only for a target with one of the two
+methods.
+
+- **With the engine:** upgrade the ABAP objects (`erpl-rev setup`). It writes the new
+  class as well. Registered targets and their subscriptions stay as they are.
+- **Without it:** `setup` leaves the class out and says so. The other methods work.
+  This was tried with the engine's names taken out of the source, not on an ECC
+  system.
+- **If you import a transport** into a system without the engine, take
+  `ZCL_ERPL_REV_APE` out of the request. Otherwise the import reports an error for
+  this one class.
+
+## A load no longer tries to read and send at the same time
+
+Each package but the first was offered to SAP as an asynchronous call. SAP refuses such
+a call at an external server, so the package was then sent in the normal way. Now it
+is sent once. The data are the same. For a faster load, use `--parallel`.
+
 ## Several servers at one SAP system
 
 Nothing to do for a single server: names, jobs and triggers stay as they are.

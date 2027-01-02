@@ -31,6 +31,7 @@ CLASS zcl_erpl_rev_footprint IMPLEMENTATION.
       ( `ZCL_ERPL_REV_TYPEMAP` )
       ( `ZCL_ERPL_REV_UTIL` )
       ( `ZCL_ERPL_REV_DELTA` )
+      ( `ZCL_ERPL_REV_APE` )
       ( `ZCL_ERPL_REV_CDC` )
       ( `ZCL_ERPL_REV_MKFM` )
       ( `ZCL_ERPL_REV_SETUP` )

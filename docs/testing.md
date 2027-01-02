@@ -13,6 +13,13 @@ make e2e-full    # …plus the daemon running for real: soak, daemon, stress
 make e2e-perf    # the measured numbers behind docs/perf-results.md
 ```
 
+**The run has a server name of its own**, `ERPL_REV_E2E`, so an erpl-rev server that
+somebody uses at the same SAP system can stay as it is. The destination is created for
+the run and removed at the end. Choose another name with
+`ERPL_REV_E2E_DESTINATION=ERPL_REV_<name>`, or `ERPL_REV` for the default one. The ABAP
+classes are shared by all servers: deploy those of your tree first
+(`scripts/deploy-abap.sh`), and tell whoever uses the system.
+
 CI does **not** run a sanitized build. When a symptom looks like memory rather than
 logic — a hang with no query behind it, a value that is wrong in a way no branch
 explains, a crash that moves when you add a print — build the tests with
@@ -89,13 +96,22 @@ See the design study (HLD + ADRs) for the rationale behind each decision.
   statements of the trigger tier reaches the database. Catch2 (`[shapes]`) checks
   every statement the server generates against the patterns in `ZCL_ERPL_REV_CDC`.
 
+### A system without the replication engine
+
+- **Source check** — Catch2 (`test/test_abap_destination.cpp`, run by `make test`): no
+  delivered object but `ZCL_ERPL_REV_APE` names the engine.
+- **E2E on A4H** — `scripts/e2e-no-engine.sh` (run by `make e2e`) takes the names of the
+  engine out of a copy of the delta class. The copy must activate, run a `SNAPSHOT`
+  target, refuse an `APE_FULL` one with the reason, and drop both. No run on a real
+  ECC system exists.
+
 ### The APE path
 
 - **Server engine** — Catch2 (`test/test_ape_cycle.cpp`, `test/test_ape_register.cpp`,
   `test/test_control_schema.cpp`, run by `make test`): spill/merge/recover/purge
   generations, registration refusals, column-subset plumbing, migrations.
 - **E2E on A4H** — `ZCL_ERPL_REV_APETEST` plus the split drivers
-  `ZCL_ERPL_REV_APEDLTA/B/C/V/N` (run by `make e2e`): gates + FULL (m1–m3),
+  `ZCL_ERPL_REV_APEDLTA/B/C/V/N` (run by `make e2e-full`): gates + FULL (m1–m3),
   DELTA converge (m4a), surgery/carry/restore (m4b), recover + stale graph +
   drop (m5/m6/m8), 100k volume (m7), AC-4 negatives + subset E2E
   (m1+m2+m9). Each prints `APE* RESULT pass=N fail=0`. The split exists for

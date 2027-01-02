@@ -403,6 +403,11 @@ void CompareObjects(const adt::Conn &conn, Diagnosis &d) {
     }
 }
 
+// The class for APE_FULL and APE_DELTA. SAP activates it only where the
+// replication engine is, and nothing else needs it.
+constexpr const char *kEngineClass = "ZCL_ERPL_REV_APE";
+constexpr const char *kNoEngine = "APE_FULL and APE_DELTA cannot run here; everything else can";
+
 // The one line about the ABAP objects, once they were compared.
 Check ObjectsCheck(const Diagnosis &d, const std::string &version) {
     Check c{"sap.objects", "erpl-rev ABAP objects deployed", "", "", Status::Ok};
@@ -413,8 +418,11 @@ Check ObjectsCheck(const Diagnosis &d, const std::string &version) {
         return c;
     }
     if (d.differ.empty() && d.missing.empty()) {
-        c.detail = "all " + std::to_string(abap::ProductionAssets().size()) +
-                   " are those of this program";
+        const auto n = abap::ProductionAssets().size();
+        c.detail = d.no_engine
+                       ? std::to_string(n - 1) + " are those of this program; this system has no "
+                         "replication engine (DHAPE), so " + kEngineClass + " is left out: " + kNoEngine
+                       : "all " + std::to_string(n) + " are those of this program";
         return c;
     }
     c.status = Status::Warn;
@@ -484,6 +492,13 @@ Diagnosis Diagnose(const Options &o, bool compare) {
         auto r = adt::Run(conn, {"search", "ZCL_ERPL_REV_UTIL", "--max", "5"});
         d.objects_present = r.ok() && r.output.find("ZCL_ERPL_REV_UTIL") != std::string::npos;
         if (compare) CompareObjects(conn, d);
+        const auto engine_class = std::find(d.missing.begin(), d.missing.end(), kEngineClass);
+        if (engine_class != d.missing.end()) {
+            // Only a search that worked and found nothing says that it is not there.
+            const auto e = adt::Run(conn, {"search", "DHAPE_GRAPH_MANAGER", "--max", "1"});
+            d.no_engine = e.ok() && e.output.find("DHAPE_GRAPH_MANAGER") == std::string::npos;
+            if (d.no_engine) d.missing.erase(engine_class);
+        }
         if (compare && d.objects_present)
             d.checks.push_back(ObjectsCheck(d, o.version));
         else
@@ -676,6 +691,7 @@ Plan MakePlan(const Diagnosis &d, const Options &o) {
     // (no ADT) lists nothing, and then a system without objects gets them all.
     const bool all = !d.objects_present && d.differ.empty() && d.missing.empty();
     auto wanted = [&](std::string_view name) {
+        if (d.no_engine && name == kEngineClass) return false;
         return all || In(d.missing, name) || In(d.differ, name);
     };
     const auto &assets = abap::ProductionAssets();
@@ -1424,6 +1440,12 @@ int RunSetup(Options o) {
             auto w = adt::WriteSource(conn, std::string(a.name), file.string(),
                                       std::string(a.src_type), p.transport);
             const bool ok = adt::ActivationSucceeded(w);
+            if (!ok && a.name == kEngineClass) {
+                // An engine of another release can lack what the class uses.
+                std::cout << "  note " << a.name << " was not activated: " << kNoEngine << "\n"
+                          << "        " << w.output.substr(0, 200) << "\n";
+                continue;
+            }
             std::cout << (ok ? "  ok   " : "  FAIL ") << a.name << "\n";
             if (!ok) {
                 failures++;

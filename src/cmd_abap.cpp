@@ -7,7 +7,7 @@
 // system, an SAP Basis team that will import the objects by hand, or anyone
 // building a transport on a machine the CLI cannot reach.
 //
-// So: the same fourteen sources, in the same dependency order, as files.
+// So: the same fifteen sources, in the same dependency order, as files.
 #include <cstdio>
 #include <filesystem>
 #include <fstream>

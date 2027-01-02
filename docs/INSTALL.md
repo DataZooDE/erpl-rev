@@ -34,7 +34,10 @@ at §2.
 > document is the manual path, and what the handout refers to.
 
 ## 0. Prerequisites
-- SAP NetWeaver AS ABAP **7.40 SP05+** (tested on A4H / ABAP 7.5x).
+- SAP NetWeaver AS ABAP **7.40 SP05+** (tested on A4H / ABAP 7.5x; not
+  tried on an older release). The methods `APE_FULL` and `APE_DELTA` also need
+  SAP's replication engine (DHAPE, part of S/4HANA). Without it `setup` leaves out
+  `ZCL_ERPL_REV_APE`, and everything else works.
 - ADT access to the system (host/port/user/client in `erpl-rev doctor`'s reach),
   a user with `S_DEVELOP` for `setup` (or a Basis owner for the transport path),
   and gateway details for the registration step (§2).
@@ -58,7 +61,7 @@ at §2.
 
 ### 1.0 Producing the request on your own DEV system
 
-The fourteen ABAP sources are compiled into the `erpl-rev` binary, so the machine
+The fifteen ABAP sources are compiled into the `erpl-rev` binary, so the machine
 that builds the transport needs no git checkout — only ADT access to a DEV system
 with STMS routes.
 
@@ -94,7 +97,7 @@ For abapGit, a code review, or an import by hand:
 erpl-rev abap export ./abap-out
 ```
 
-Fourteen files plus a `MANIFEST.txt` giving the **deployment order** — which is not
+Fifteen files plus a `MANIFEST.txt` giving the **deployment order** — which is not
 alphabetical and matters: an interface has to exist before the class whose
 signature names it.
 
@@ -103,11 +106,13 @@ Once built, the delivery is a standard transport request: a **cofile
 package **`ZERPL_CORE`**; tests, demos and fixtures (`ZERPL_TEST`) are **not** part
 of it.
 
-The transport carries the same **fourteen** objects `erpl-rev setup` deploys — the
+The transport carries the same **fifteen** objects `erpl-rev setup` deploys — the
 list is checked against `ZCL_ERPL_REV_FOOTPRINT`'s by
 `scripts/check-transport-complete.sh`, which CI runs, so the two cannot drift. That
 includes `ZCL_ERPL_REV_CLIDRV`, which is what lets the CLI work without
-`S_DEVELOP`, and `ZCL_ERPL_REV_DIAG`, the smoke test in step 4.
+`S_DEVELOP`, and `ZCL_ERPL_REV_DIAG`, the smoke test in step 4. For a system without
+SAP's replication engine (DHAPE), such as ECC, take `ZCL_ERPL_REV_APE` out of the
+request: SAP cannot activate it there, and nothing else needs it.
 
 ### 1a. With filesystem access to the SAP transport directory (preferred)
 ```

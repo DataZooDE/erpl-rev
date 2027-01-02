@@ -5,6 +5,7 @@
 // discovering against a live system. Both functions are deliberately free of
 // I/O -- they take a Diagnosis and produce a decision -- which is what makes
 // this testable at all.
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
@@ -861,6 +862,7 @@ d=$(dirname "$0")
 while [ "${1#--}" != "$1" ]; do shift 2; done
 echo "$*" >> "$d/calls.log"
 case "$1 $2" in
+  "search DHAPE_GRAPH_MANAGER") [ -f "$d/no_engine" ] || echo DHAPE_GRAPH_MANAGER; exit 0 ;;
   "search "*) [ -f "$d/sap/ZCL_ERPL_REV_UTIL" ] && echo ZCL_ERPL_REV_UTIL; exit 0 ;;
   "source read")
     [ -f "$d/sap/$3.fail" ] && { echo '{"error":{"category":"authorization","message":"not allowed","exit_code":1}}'; exit 1; }
@@ -869,7 +871,9 @@ case "$1 $2" in
   "source write")
     n=$3
     while [ "$1" != --file ]; do shift; done
-    cp "$2" "$d/written_$n"; echo Activated ;;
+    cp "$2" "$d/written_$n"
+    [ -f "$d/refuse_$n" ] && { echo "Error: type DHAPE_T_GRAPH_MSG is unknown"; exit 1; }
+    echo Activated ;;
   "object run") cat "$d/run/$3" ;;
 esac
 )SH";
@@ -951,7 +955,7 @@ Said Call(int (*command)(Options), const Options &o) {
 TEST_CASE("doctor says which objects are of another version", "[setup][upgrade][standin]") {
     StandIn sap;
     Said r = Call(RunDoctor, sap.Args());
-    CHECK_THAT(r.out, ContainsSubstring("all 14 are those of this program"));
+    CHECK_THAT(r.out, ContainsSubstring("all 15 are those of this program"));
 
     sap.Has("ZCL_ERPL_REV_UTIL", "old\n");
     sap.Has("ZCL_ERPL_REV_CDC", "old\n");
@@ -1004,6 +1008,67 @@ TEST_CASE("setup with equal objects does nothing", "[setup][upgrade][standin]") 
     CHECK(r.code == 0);
     CHECK_THAT(r.out, ContainsSubstring("nothing — the SAP side is already set up."));
     CHECK(sap.Writes().empty());
+}
+
+TEST_CASE("a system without the replication engine does not get its class", "[setup][ape][standin]") {
+    StandIn sap;
+    fs::remove(sap.dir / "sap" / "ZCL_ERPL_REV_APE");
+    sap.Has("ZCL_ERPL_REV_UTIL", "old\n");
+    Options o = sap.Args();
+    o.assume_yes = true;
+
+    std::ofstream(sap.dir / "no_engine") << "x";
+    Said r = Call(RunDoctor, sap.Args());
+    INFO(r.out);
+    CHECK_THAT(r.out, !ContainsSubstring("missing: ZCL_ERPL_REV_APE"));
+    r = Call(RunSetup, o);
+    INFO(r.out);
+    CHECK(r.code == 0);
+    CHECK(sap.Writes() == Names{"create ZCL_ERPL_REV_UTIL", "write ZCL_ERPL_REV_UTIL"});
+
+    // Nothing else to write: then there is nothing to do, every time.
+    fs::remove(sap.dir / "calls.log");
+    sap.Has("ZCL_ERPL_REV_UTIL", Text("ZCL_ERPL_REV_UTIL"));
+    r = Call(RunDoctor, sap.Args());
+    CHECK_THAT(r.out, ContainsSubstring("APE_FULL and APE_DELTA cannot run here"));
+    r = Call(RunSetup, o);
+    CHECK_THAT(r.out, ContainsSubstring("nothing — the SAP side is already set up."));
+    CHECK(sap.Writes().empty());
+
+    // With the engine it is an object like the others.
+    fs::remove(sap.dir / "no_engine");
+    fs::remove(sap.dir / "calls.log");
+    r = Call(RunSetup, o);
+    CHECK(sap.Writes() == Names{"create ZCL_ERPL_REV_APE", "write ZCL_ERPL_REV_APE"});
+}
+
+TEST_CASE("a bare system without the engine gets everything but its class", "[setup][ape]") {
+    Diagnosis d;
+    d.have_uvx = d.adt_reachable = d.gateway_reachable = true;
+    d.no_engine = true;
+    const Plan p = MakePlan(d, DefaultOptions());
+    CHECK(p.objects.size() == erpl_rev::abap::ProductionAssets().size() - 1);
+    CHECK(std::find(p.objects.begin(), p.objects.end(), "ZCL_ERPL_REV_APE") == p.objects.end());
+}
+
+TEST_CASE("setup goes on when only the engine class is not activated", "[setup][ape][standin]") {
+    // An engine of another release can lack what the class uses.
+    StandIn sap;
+    fs::remove(sap.dir / "sap" / "ZCL_ERPL_REV_APE");
+    std::ofstream(sap.dir / "refuse_ZCL_ERPL_REV_APE") << "x";
+    Options o = sap.Args();
+    o.assume_yes = true;
+    Said r = Call(RunSetup, o);
+    INFO(r.out);
+    CHECK(r.code == 0);
+    CHECK_THAT(r.out, ContainsSubstring("note ZCL_ERPL_REV_APE") &&
+                          ContainsSubstring("DHAPE_T_GRAPH_MSG is unknown") &&
+                          ContainsSubstring("APE_FULL and APE_DELTA cannot run here"));
+    // Any other object still fails the run.
+    sap.Has("ZCL_ERPL_REV_CDC", "old\n");
+    std::ofstream(sap.dir / "refuse_ZCL_ERPL_REV_CDC") << "x";
+    r = Call(RunSetup, o);
+    CHECK(r.code == 1);
 }
 
 TEST_CASE("setup refuses newer objects, unread ones and a second server's",

@@ -3,10 +3,21 @@
 #
 # Assumes one-time setup (see README / docs/enable-rfc-registration.md):
 #   - A4H up with gw/acl_mode=0                 (scripts/start-sap.sh)
-#   - destination ERPL_REV exists method='R' (deploy+run zcl_erpl_rev_setup)
+#   - the ABAP of this tree is deployed         (scripts/deploy-abap.sh)
 #   - FMs Z_DUCKDB_QUERY / Z_DUCKDB_INGEST exist (deploy+run zcl_erpl_rev_mkfm)
 #
 # Builds, starts the server, deploys+runs the caller classruns, asserts results.
+#
+# THE SERVER'S NAME
+# -----------------
+# The run uses a server name of its own, so that it does not get in the way of an
+# erpl-rev server that already works for somebody at the same SAP system:
+#
+#   ERPL_REV_E2E_DESTINATION  ERPL_REV or ERPL_REV_<something>, default ERPL_REV_E2E.
+#                             If SAP has no such destination, it is created, and
+#                             removed at the end.
+#
+# The ABAP classes are still shared: this runs with those that are deployed.
 #
 # REMOTE SERVER (proving a platform this box is not, issue #87)
 # ------------------------------------------------------------
@@ -51,7 +62,15 @@ TRIPLET="${VCPKG_TRIPLET:-x64-linux}"
 # Credentials come from the environment — never hardcode. Export SAP_PASSWORD before
 # running (for the A4H trial it's the SAP-published developer-edition default).
 : "${SAP_PASSWORD:?set SAP_PASSWORD in the environment before running}"
-ADT=(--host localhost --port 50000 --user DEVELOPER --client 001 --password-env SAP_PASSWORD)
+ADT=(--host localhost --port 50000 --user DEVELOPER --client 001 --password-env SAP_PASSWORD --timeout 600)
+
+# The name of the server under test. Exported: the server and the CLI read it.
+DEST="${ERPL_REV_E2E_DESTINATION:-ERPL_REV_E2E}"
+[[ "$DEST" =~ ^ERPL_REV(_[A-Z0-9]+)*$ ]] && [ "${#DEST}" -le 25 ] \
+  || { echo "ERPL_REV_E2E_DESTINATION: $DEST is not ERPL_REV or ERPL_REV_<name>" >&2; exit 2; }
+export ERPL_REV_DESTINATION="$DEST"
+STATE_FILE=server.json
+[ "$DEST" = ERPL_REV ] || STATE_FILE="server-$DEST.json"
 
 cd "$HERE"
 
@@ -179,9 +198,10 @@ exit \$p.ExitCode"
 # in this shell's environment; remotely it has to travel.
 REMOTE_ENV=""
 [ -n "$REMOTE" ] && REMOTE_ENV="export SAP_HOST=$GWHOST SAP_PORT=50000 \
-SAP_CLIENT=001 SAP_USER=DEVELOPER SAP_PASSWORD=$(printf '%q' "$SAP_PASSWORD"); "
+SAP_CLIENT=001 SAP_USER=DEVELOPER SAP_PASSWORD=$(printf '%q' "$SAP_PASSWORD") \
+ERPL_REV_DESTINATION=$DEST; "
 VBOX_ENV=""
-[ -n "$VBOX" ] && VBOX_ENV="\$env:SAP_HOST=$(ps_quote "$GWHOST"); \$env:SAP_PORT='50000'; \$env:SAP_CLIENT='001'; \$env:SAP_USER='DEVELOPER'; \$env:SAP_PASSWORD=$(ps_quote "$SAP_PASSWORD"); "
+[ -n "$VBOX" ] && VBOX_ENV="\$env:SAP_HOST=$(ps_quote "$GWHOST"); \$env:SAP_PORT='50000'; \$env:SAP_CLIENT='001'; \$env:SAP_USER='DEVELOPER'; \$env:SAP_PASSWORD=$(ps_quote "$SAP_PASSWORD"); \$env:ERPL_REV_DESTINATION=$(ps_quote "$DEST"); "
 # The same connection details for a LOCAL run. They used to be set only in the
 # remote case, so the CLI stages silently depended on the operator happening to
 # have a saved erpl-rev config -- and failed with an empty --user on any machine
@@ -202,6 +222,62 @@ srv_kill() {
   else kill "$SRV" 2>/dev/null; fi
 }
 fail() { echo "E2E FAIL: $*" >&2; srv_kill; exit 1; }
+
+# Write a class from stdin, activate it and run it; its output goes to stdout.
+run_class() {  # NAME
+  local src; src="$(mktemp)"; cat > "$src"
+  uvx erpl-adt "${ADT[@]}" object create --type CLAS/OC --name "$1" \
+      --package '$TMP' --description 'erpl-rev e2e (temporary)' >/dev/null 2>&1
+  uvx erpl-adt "${ADT[@]}" source write "$1" --file "$src" --activate 2>&1 \
+      | grep -qE "Activated|Nothing to activate" || { rm -f "$src"; echo "$1 did not activate"; return 1; }
+  rm -f "$src"
+  uvx erpl-adt "${ADT[@]}" object run "$1" 2>&1
+}
+drop_class() {  # name in lower case
+  uvx erpl-adt "${ADT[@]}" object delete "/sap/bc/adt/oo/classes/$1" >/dev/null 2>&1 || true
+}
+# $1: make | drop. Prints DEST THERE, DEST MADE or DEST GONE.
+destination() {
+  run_class ZCL_ERPL_E2E_DEST <<ABAPDEST
+CLASS zcl_erpl_e2e_dest DEFINITION PUBLIC FINAL CREATE PUBLIC.
+  PUBLIC SECTION.
+    INTERFACES if_oo_adt_classrun.
+ENDCLASS.
+CLASS zcl_erpl_e2e_dest IMPLEMENTATION.
+  METHOD if_oo_adt_classrun~main.
+    SELECT SINGLE rfcdest FROM rfcdes WHERE rfcdest = '$DEST' INTO @DATA(lv_dest).
+    IF sy-subrc = 0 AND '$1' = 'make'.
+      out->write( 'DEST THERE' ).
+      RETURN.
+    ENDIF.
+    IF '$1' = 'make'.
+      CALL FUNCTION 'RFC_MODIFY_TCPIP_DESTINATION'
+        EXPORTING destination = '$DEST' action = 'I' program = '$DEST'
+                  gwservice = 'sapgw00' method = 'R' EXCEPTIONS OTHERS = 9.
+    ELSE.
+      CALL FUNCTION 'RFC_MODIFY_TCPIP_DESTINATION'
+        EXPORTING destination = '$DEST' action = 'D' EXCEPTIONS OTHERS = 9.
+    ENDIF.
+    COMMIT WORK AND WAIT.
+    SELECT SINGLE rfcdest FROM rfcdes WHERE rfcdest = '$DEST' INTO @lv_dest.
+    out->write( COND string( WHEN sy-subrc = 0 THEN \`DEST MADE\` ELSE \`DEST GONE\` ) ).
+  ENDMETHOD.
+ENDCLASS.
+ABAPDEST
+  local rc=$?
+  drop_class zcl_erpl_e2e_dest
+  return $rc
+}
+MADE_DEST=""
+cleanup() {
+  trap - EXIT
+  srv_kill; SRV=""
+  drop_class zcl_erpl_e2e_run
+  if [ -n "$MADE_DEST" ]; then
+    destination drop | grep -q 'DEST GONE' \
+      || echo "WARNING: the destination $DEST is left in SAP; delete it in SM59" >&2
+  fi
+}
 
 # Static gates first: they need no SAP, no build and no credentials, so a
 # violation should cost a second rather than a full e2e run.
@@ -234,6 +310,15 @@ else
   echo "   build + unit tests OK (incl. delta merge/snapshot/state cases)"
 fi
 
+echo "== destination $DEST =="
+trap cleanup EXIT
+OUT="$(destination make)"
+case "$OUT" in
+  *"DEST THERE"*) echo "   it is there already, and stays" ;;
+  *"DEST MADE"*) MADE_DEST=1; echo "   created for this run" ;;
+  *) fail "no destination $DEST ($OUT)" ;;
+esac
+
 echo "== start server =="
 if [ -n "$VBOX" ]; then
   vbox_ps "New-Item -ItemType Directory -Force -Path 'C:\tmp' | Out-Null; Remove-Item -Force -ErrorAction SilentlyContinue 'C:\tmp\erpl_rev_sap_export.parquet'" >/dev/null
@@ -264,7 +349,7 @@ if [ -n "$VBOX" ]; then
   # Launch detached via cmd.exe through WMI Win32_Process.Create so VBoxManage
   # guestcontrol does not wait on inherited stdout/stderr handles.
   # WorkingDirectory C:\ lets DuckDB resolve ABAP /tmp/*.parquet literals to C:\tmp\*.parquet.
-  WIN_CMD="cmd.exe /c \"set ERPL_REV_GWHOST=${GWHOST}&& set ERPL_REV_GWSERV=3300&& \"\"${REMOTE_BIN}\"\" --db \"\"${E2E_DB_WIN}\"\" > C:\\tmp\\erpl_e2e_srv.log 2>&1\""
+  WIN_CMD="cmd.exe /c \"set ERPL_REV_DESTINATION=${DEST}&& set ERPL_REV_GWHOST=${GWHOST}&& set ERPL_REV_GWSERV=3300&& \"\"${REMOTE_BIN}\"\" --db \"\"${E2E_DB_WIN}\"\" > C:\\tmp\\erpl_e2e_srv.log 2>&1\""
   SRV=$(vbox_ps "\$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $(ps_quote "$WIN_CMD"); CurrentDirectory = 'C:\' }; if (\$r.ReturnValue -ne 0) { Write-Error \"WMI Create failed: \$(\$r.ReturnValue)\"; exit 1 }; \$r.ProcessId" | grep -oE '[0-9]+' | tail -1)
   [ -n "$SRV" ] || fail "start the server on $VBOX"
   sleep 8
@@ -276,7 +361,7 @@ else
   if [ -n "$REMOTE" ]; then
     # Detached, and its pid comes back so srv_kill can reach it. `ssh -n` keeps the
     # remote process off this script's stdin.
-    SRV=$(ssh -n "$REMOTE" "ERPL_REV_GWHOST=$GWHOST ERPL_REV_GWSERV=3300 \
+    SRV=$(ssh -n "$REMOTE" "ERPL_REV_DESTINATION=$DEST ERPL_REV_GWHOST=$GWHOST ERPL_REV_GWSERV=3300 \
           nohup $(printf '%q' "$REMOTE_BIN") --db $E2E_DB \
           > /tmp/erpl_e2e_srv.log 2>&1 & echo \$!") \
       || fail "start the server on $REMOTE"
@@ -343,8 +428,26 @@ run() {  # cls file -> $OUT (cleaned). Uses ABSOLUTE --file path.
       --package '$TMP' --description e2e >/dev/null 2>&1
   uvx erpl-adt "${ADT[@]}" source write "$cls" --file "$file" --activate >/dev/null 2>&1 \
       || fail "activate $cls"
-  OUT=$(uvx erpl-adt "${ADT[@]}" object run "$cls" 2>&1 \
-        | tr -cd 'a-zA-Z0-9 =_:.,;{}[]()"/ \n*-')
+  # Through a class that first chooses the server, as the reports do with p_rfcd.
+  OUT=$(run_class ZCL_ERPL_E2E_RUN <<ABAPRUN | tr -cd 'a-zA-Z0-9 =_:.,;{}[]()"/ \n*-'
+CLASS zcl_erpl_e2e_run DEFINITION PUBLIC FINAL CREATE PUBLIC.
+  PUBLIC SECTION.
+    INTERFACES if_oo_adt_classrun.
+ENDCLASS.
+CLASS zcl_erpl_e2e_run IMPLEMENTATION.
+  METHOD if_oo_adt_classrun~main.
+    DATA(lv_no) = zcl_erpl_rev_util=>use_destination( '$DEST' ).
+    IF lv_no IS NOT INITIAL.
+      out->write( |DUMP: { lv_no }| ).
+      RETURN.
+    ENDIF.
+    DATA lo TYPE REF TO if_oo_adt_classrun.
+    lo = NEW $cls( ).
+    lo->main( out ).
+  ENDMETHOD.
+ENDCLASS.
+ABAPRUN
+)
 }
 
 echo "== Query E2E (taxi parquet) =="
@@ -413,6 +516,19 @@ suite cdc ZCL_ERPL_REV_CDCTEST abap/zcl_erpl_rev_cdctest.abap CDC 53 "" \
 suite ape ZCL_ERPL_REV_APETEST abap/zcl_erpl_rev_apetest.abap APE 14 "" \
   "APE gates + FULL: fail-fast refusals, release gate, knob round-trip, scan"
 
+
+# The DELTA cycle, the spill, the stale graph, the drop and 100k rows. Minutes each,
+# because the engine prepares a subscription in background jobs of its own.
+suite apedlta ZCL_ERPL_REV_APEDLTA abap/zcl_erpl_rev_apedlta.abap APEDLTA 1 "@soak" \
+  "APE_DELTA: a first cycle, then changes, then nothing new"
+suite apedltb ZCL_ERPL_REV_APEDLTB abap/zcl_erpl_rev_apedltb.abap APEDLTB 1 "@soak" \
+  "APE_DELTA: changes between two cycles arrive, also after a lost one"
+suite apedltc ZCL_ERPL_REV_APEDLTC abap/zcl_erpl_rev_apedltc.abap APEDLTC 1 "@soak" \
+  "APE_DELTA: replay of the spill, a stale graph, drop erases the subscription"
+suite apedltn ZCL_ERPL_REV_APEDLTN abap/zcl_erpl_rev_apedltn.abap APEDLTN 1 "@soak" \
+  "APE: refusals, and a target with some columns only"
+suite apedltv ZCL_ERPL_REV_APEDLTV abap/zcl_erpl_rev_apedltv.abap APEDLTV 1 "@soak" \
+  "APE_FULL: 100,000 rows"
 
 suite repl ZCL_ERPL_REV_REPLTEST abap/zcl_erpl_rev_repltest.abap REPL 10 "" \
   "typed full load, and T006 with its column PRIMARY"
@@ -493,10 +609,10 @@ cli_nocreds() {
 
 # The state file lives next to the server, so it is checked next to the server.
 if [ -n "$VBOX" ]; then
-  vbox_ps "\$p = Join-Path \$env:LOCALAPPDATA 'erpl-rev\server.json'; if (-not (Test-Path \$p)) { Write-Error \"no server state file at \$p\"; exit 1 }; \$acl = Get-Acl \$p; \$bad = \$acl.Access | Where-Object { \$_.AccessControlType -eq 'Allow' -and \$_.IdentityReference.Value -match '(^|\\\\)(Everyone|Users|Authenticated Users)$' }; if (\$bad) { Write-Error \"state file ACL too broad: \$(\$bad.IdentityReference.Value -join ', ')\"; exit 1 }; exit 0" \
+  vbox_ps "\$p = Join-Path \$env:LOCALAPPDATA 'erpl-rev\$STATE_FILE'; if (-not (Test-Path \$p)) { Write-Error \"no server state file at \$p\"; exit 1 }; \$acl = Get-Acl \$p; \$bad = \$acl.Access | Where-Object { \$_.AccessControlType -eq 'Allow' -and \$_.IdentityReference.Value -match '(^|\\\\)(Everyone|Users|Authenticated Users)$' }; if (\$bad) { Write-Error \"state file ACL too broad: \$(\$bad.IdentityReference.Value -join ', ')\"; exit 1 }; exit 0" \
     || fail "server runtime state file"
 else
-  on_server sh -c 'S="${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}}/erpl-rev/server.json"
+  on_server sh -c 'S="${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}}/erpl-rev/'"$STATE_FILE"'"
     [ -f "$S" ] || { echo "no server state file at $S" >&2; exit 1; }
     M=$(stat -c %a "$S" 2>/dev/null || stat -f %Lp "$S")
     [ "$M" = 600 ] || { echo "state file is $M, not 0600 -- it holds the quack token" >&2; exit 1; }' \
@@ -594,7 +710,7 @@ CID="$(sed -n 's/.*Queued as command \([0-9]*\).*/\1/p' <<<"$QOUT" | head -1)"
 [ -n "$CID" ] || fail "no command id in: $QOUT"
 
 # The heartbeat drains it -- the path that needs no SAP rights from the CLI.
-cat > /tmp/erpl_e2e_tick_$$.abap <<'ABAPTICK'
+sed "s/%DEST%/$DEST/" > /tmp/erpl_e2e_tick_$$.abap <<'ABAPTICK'
 CLASS zcl_erpl_e2e_tick DEFINITION PUBLIC FINAL CREATE PUBLIC.
   PUBLIC SECTION.
     INTERFACES if_oo_adt_classrun.
@@ -603,7 +719,7 @@ CLASS zcl_erpl_e2e_tick IMPLEMENTATION.
   METHOD if_oo_adt_classrun~main.
     " The report writes a list. A classrun has nowhere to put one, so it has to
     " be captured to memory or the SUBMIT dumps.
-    SUBMIT z_erpl_rev_delta WITH p_once = abap_true
+    SUBMIT z_erpl_rev_delta WITH p_once = abap_true WITH p_rfcd = '%DEST%'
       EXPORTING LIST TO MEMORY AND RETURN.
     DATA lt TYPE STANDARD TABLE OF abaplist.
     CALL FUNCTION 'LIST_FROM_MEMORY' TABLES listobject = lt EXCEPTIONS OTHERS = 1.
@@ -800,6 +916,10 @@ echo "   cdc provision refuses an unknown mode and names the three"
 CPU="$(cli cdc provision --target never_registered_xyz --yes 2>&1 || true)"
 grep -q "sync create" <<<"$CPU"  || fail "cdc provision on an unregistered target did not name the fix: $CPU"
 echo "   cdc provision on an unregistered target points at sync create"
+
+echo "== no replication engine =="
+# ECC has no DHAPE. There the delta class must activate and work without it.
+[ -n "$ONLY" ] || "$HERE/scripts/e2e-no-engine.sh" "$DEST" || fail "a system without the replication engine"
 
 srv_kill; sleep 1
 if [ -n "$VBOX" ]; then

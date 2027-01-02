@@ -45,10 +45,6 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
     CLASS-METHODS has_other_servers
       RETURNING VALUE(rv) TYPE abap_bool.
 
-    "! aRFC end-of-task callback for the ingest pipeline (must be public for
-    "! `CALLING me->on_end ON END OF TASK`). Not for external use.
-    METHODS on_end IMPORTING p_task TYPE clike.
-
     TYPES: BEGIN OF ty_query,
              columns   TYPE string,   " JSON array of {name,type}
              rows      TYPE string,    " JSON array of row objects
@@ -99,8 +95,8 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
     " RAW DEFLATE stream with no header at all -- not gzip (1F 8B), not zlib
     " (78 ..) -- so there is nothing in the bytes to detect it by. A
     " server that predates this simply never sees a gzip payload unless it is
-    " switched on, and the synchronous first package gives us a safe place to
-    " find out (see mv_gzip_off).
+    " switched on, and the first package gives us a safe place to find out (see
+    " ingest_bxml).
     "
     " gv_gzip_min: below this many bytes, sending raw is the better trade. The
     " 48x ratio measured on a wide package comes from tag scaffolding around
@@ -587,30 +583,6 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
                 it_keys       TYPE string_table
                 is_row        TYPE any
       RETURNING VALUE(rv)     TYPE string.
-
-    " --- Async ingest pipeline (double-buffer) -------------------------------
-    " Overlaps package N's ingest RFC with reading+serializing package N+1, via
-    " asynchronous RFC (STARTING NEW TASK ... CALLING me->on_end). replicate uses
-    " a transient instance to hold the in-flight state. Falls back to synchronous
-    " ingest if a destination can't do aRFC. Out-of-order completion is safe:
-    " packages are disjoint key ranges and the server serializes the actual write.
-    DATA: mv_pending TYPE i,
-          mv_rows    TYPE i,           " rows confirmed ingested by completed tasks
-          mv_err     TYPE string,      " first error from any task
-          mv_seq     TYPE i,
-          mv_depth   TYPE i VALUE 2,   " max ingests in flight
-          mv_wait    TYPE i VALUE 3600. " seconds a throttle/drain wait may take
-    "! Dispatch one package for ingestion (async if possible, else synchronous),
-    "! throttling to mv_depth in-flight tasks.
-    METHODS pipe_send
-      IMPORTING iv_target TYPE csequence
-                iv_keys   TYPE string
-                iv_mode   TYPE string
-                iv_init   TYPE string
-                iv_ddl    TYPE string
-                iv_xdata  TYPE xstring.
-    "! Wait for all in-flight ingests to complete.
-    METHODS pipe_drain.
 ENDCLASS.
 
 CLASS zcl_erpl_rev_util IMPLEMENTATION.
@@ -1023,85 +995,6 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     rv = concat_lines_of( table = lt_terms sep = ` OR ` ).
   ENDMETHOD.
 
-  METHOD on_end.
-    DATA lv_aff TYPE string.
-    DATA lv_err TYPE string.
-    DATA lv_msg TYPE c LENGTH 255.
-    RECEIVE RESULTS FROM FUNCTION 'Z_DUCKDB_INGEST'
-      IMPORTING ev_rows_affected = lv_aff
-                ev_error         = lv_err
-      EXCEPTIONS system_failure = 1 MESSAGE lv_msg
-                 communication_failure = 2 MESSAGE lv_msg
-                 OTHERS = 3.
-    IF sy-subrc <> 0.
-      IF mv_err IS INITIAL. mv_err = |ingest RFC subrc={ sy-subrc } { lv_msg }|. ENDIF.
-    ELSEIF lv_err IS NOT INITIAL.
-      IF mv_err IS INITIAL. mv_err = lv_err. ENDIF.
-    ELSE.
-      mv_rows = mv_rows + CONV i( lv_aff ).
-    ENDIF.
-    mv_pending = mv_pending - 1.
-  ENDMETHOD.
-
-  METHOD pipe_send.
-    " Throttle so at most mv_depth ingests are in flight (WAIT runs the aRFC
-    " end-of-task callbacks, which decrement mv_pending).
-    IF mv_pending >= mv_depth.
-      WAIT UNTIL mv_pending < mv_depth UP TO mv_wait SECONDS.
-    ENDIF.
-    mv_seq = mv_seq + 1.
-    DATA(lv_task) = |EREV{ mv_seq }|.
-    DATA lv_msg TYPE c LENGTH 255.
-    CALL FUNCTION 'Z_DUCKDB_INGEST'
-      STARTING NEW TASK lv_task
-      DESTINATION gv_dest
-      CALLING me->on_end ON END OF TASK
-      EXPORTING iv_target   = CONV string( iv_target )
-                iv_mode     = iv_mode
-                iv_keys     = iv_keys
-                iv_init_sql = iv_init
-                iv_ddl      = iv_ddl
-                iv_xdata    = zcl_erpl_rev_util=>compress_payload( iv_xdata )
-      EXCEPTIONS communication_failure = 1 MESSAGE lv_msg
-                 system_failure        = 2 MESSAGE lv_msg
-                 resource_failure      = 3
-                 OTHERS                = 4.
-    IF sy-subrc = 0.
-      mv_pending = mv_pending + 1.
-    ELSE.
-      " aRFC unavailable (no parallel resources / destination can't) -> run this
-      " package synchronously so the load still completes (no overlap for it).
-      DATA lv_aff TYPE i.
-      DATA lv_serr TYPE string.
-      ingest_bxml( EXPORTING iv_target = iv_target iv_keys = iv_keys iv_mode = iv_mode
-                             iv_init = iv_init iv_ddl = iv_ddl iv_xdata = iv_xdata
-                   IMPORTING ev_affected = lv_aff ev_error = lv_serr ).
-      IF lv_serr IS NOT INITIAL.
-        IF mv_err IS INITIAL. mv_err = lv_serr. ENDIF.
-      ELSE.
-        mv_rows = mv_rows + lv_aff.
-      ENDIF.
-    ENDIF.
-  ENDMETHOD.
-
-  METHOD pipe_drain.
-    IF mv_pending > 0.
-      WAIT UNTIL mv_pending <= 0 UP TO mv_wait SECONDS.
-    ENDIF.
-    " A WAIT that expires returns normally, so without this check a drain that
-    " timed out is indistinguishable from one that completed -- and the caller
-    " reports a short row count as success. replicate_parallel already gets the
-    " equivalent right for its job wait (it re-checks lv_active afterwards).
-    " Today that is a wrong count; once a cycle stages and the server merges the
-    " stage, a package still in flight lands AFTER the merge and is discarded by
-    " the next cycle -- a lost row.
-    IF mv_pending > 0.
-      IF mv_err IS INITIAL.
-        mv_err = |ingest drain timed out after { mv_wait }s, { mv_pending } package(s) in flight|.
-      ENDIF.
-    ENDIF.
-  ENDMETHOD.
-
   METHOD record_source_def.
     DATA(lv_name) = to_upper( condense( CONV string( iv_source ) ) ).
     DATA(lv_ddl) = ddl_source_of( lv_name ).
@@ -1461,10 +1354,9 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
       ENDTRY.
     ENDIF.
 
-    " Async ingest pipeline: package 1 is sent synchronously (it creates the
-    " table when iv_truncate=false), packages 2..N overlap with the next read.
-    DATA(lo_pipe) = NEW zcl_erpl_rev_util( ).
-
+    " One package after the other. Sending one while the next is read would need
+    " an asynchronous RFC, and SAP refuses that at an external server. Several
+    " jobs (replicate_parallel) are the way to a faster load.
     GET TIME STAMP FIELD DATA(lv_t0).      " wall-clock start of the data move
     TRY.
         DO.
@@ -1522,31 +1414,21 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
             CALL TRANSFORMATION id SOURCE data = <pkg> RESULT XML lo_w.
           ENDIF.
           DATA(lv_xdata) = lo_w->get_output( ).
-          IF lv_first = abap_true.
-            " First package carries init (+ddl for delta only — full-load already
-            " created the heap up front) and is sent synchronously so the target
-            " exists before any overlapped (out-of-order) package lands.
-            DATA(lv_first_ddl) = COND string(
-              WHEN iv_truncate = abap_true THEN `` ELSE ls_desc-ddl ).
-            ingest_bxml( EXPORTING iv_target = iv_target iv_keys = ls_desc-keys
-                                   iv_mode = lv_mode iv_init = iv_init iv_ddl = lv_first_ddl
-                                   iv_xdata = lv_xdata
-                         IMPORTING ev_affected = lv_aff ev_error = lv_err ).
-            IF lv_err IS NOT INITIAL. rs-error = lv_err. RETURN. ENDIF.
-            rs-rows_affected = rs-rows_affected + lv_aff.
-            lv_first = abap_false.
-          ELSE.
-            " Overlap this ingest with the next package's read+serialize.
-            lo_pipe->pipe_send( iv_target = iv_target iv_keys = ls_desc-keys iv_mode = lv_mode
-                                iv_init = `` iv_ddl = `` iv_xdata = lv_xdata ).
-            IF lo_pipe->mv_err IS NOT INITIAL.   " an async task already failed
-              lo_pipe->pipe_drain( ).
-              rs-error = lo_pipe->mv_err. RETURN.
-            ENDIF.
-          ENDIF.
+          " Only the first package carries init, and the ddl when the full load did
+          " not create the heap up front.
+          DATA(lv_send_init) = COND string( WHEN lv_first = abap_true THEN iv_init ).
+          DATA(lv_send_ddl) = COND string(
+            WHEN lv_first = abap_true AND iv_truncate = abap_false THEN ls_desc-ddl ).
+          ingest_bxml( EXPORTING iv_target = iv_target iv_keys = ls_desc-keys
+                                 iv_mode = lv_mode iv_init = lv_send_init iv_ddl = lv_send_ddl
+                                 iv_xdata = lv_xdata
+                       IMPORTING ev_affected = lv_aff ev_error = lv_err ).
+          IF lv_err IS NOT INITIAL. rs-error = lv_err. RETURN. ENDIF.
+          rs-rows_affected = rs-rows_affected + lv_aff.
+          lv_first = abap_false.
 
           " Live progress (status bar in dialog, job log in background) on rows
-          " dispatched. Best effort — a display error must never abort the load.
+          " sent. Best effort — a display error must never abort the load.
           IF ii_progress IS BOUND.
             TRY.
                 GET TIME STAMP FIELD DATA(lv_tn).
@@ -1572,16 +1454,8 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
       CATCH cx_sy_dynamic_osql_syntax cx_sy_dynamic_osql_semantics
             cx_sy_open_sql_db cx_root INTO DATA(lx_sel).
         rs-error = |SELECT failed: { lx_sel->get_text( ) }|.
-        lo_pipe->pipe_drain( ).
         RETURN.
     ENDTRY.
-
-    " Wait for the overlapped ingests to finish and fold in their results.
-    lo_pipe->pipe_drain( ).
-    rs-rows_affected = rs-rows_affected + lo_pipe->mv_rows.
-    IF rs-error IS INITIAL AND lo_pipe->mv_err IS NOT INITIAL.
-      rs-error = lo_pipe->mv_err.
-    ENDIF.
 
     " Full-load: build the PRIMARY KEY ONCE over the complete, unique-on-key data
     " (deferred from the per-package inserts — DuckDB builds the ART index far
@@ -1989,9 +1863,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     "
     " So: retry uncompressed whenever a package we actually compressed came back
     " with either signature, and stop compressing for the rest of this work
-    " process. Degrading to the old encoding beats failing the load. replicate()
-    " sends its first package through here synchronously, so this is reached
-    " before any overlapped package has been dispatched.
+    " process. Degrading to the old encoding beats failing the load.
     IF lv_was_compressed = abap_true AND ev_error IS NOT INITIAL
        AND ( ev_error CS 'payload inflate failed' OR ev_error CS 'missing BXML magic' ).
       gv_gzip = abap_false.

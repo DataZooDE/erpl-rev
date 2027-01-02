@@ -123,6 +123,7 @@ struct Diagnosis {
     bool have_uvx = false;
     bool adt_reachable = false;
     bool objects_present = false;
+    bool no_engine = false;       // SAP's replication engine (APE/DHAPE) is not there
     bool probe_present = false;   // ZCL_ERPL_REV_DIAG, the round-trip probe
     std::string probe_refused;    // SAP's answer when it is there and did not start
     bool destination_ok = false;

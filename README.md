@@ -92,7 +92,8 @@ by batch size, and loads are restartable and idempotent
 
 - **No SLT, no SDI, no Data Services, no add-on** — a transport (package `ZERPL_CORE`)
   plus a registered RFC server. No core modification, no HANA license, no BTP.
-  Runs against any NetWeaver ABAP stack (ECC, S/4HANA, BW/4HANA).
+  For NetWeaver ABAP 7.40 and later (ECC, S/4HANA, BW/4HANA). The two `APE_*`
+  methods need SAP's replication engine, which ECC does not have.
 - **Reads what you model** — tables, CDS views (keys auto-detected), BW/HANA calc
   views (`"_SYS_BIC"."pkg/CV"`) — semantics intact, not raw dumps.
 - **SLT semantics you know (LTRS)** — field selection, source-side filter, key
@@ -200,7 +201,7 @@ Basis — it contains the least-privilege `reginfo` line already filled in.
 anything**, which is what you want on a system where you will never have
 `S_DEVELOP`; there, the ABAP arrives by transport instead. The binary builds that
 transport too — `setup --package ZERPL_CORE --transport <request>` on your own DEV
-system — and `erpl-rev abap export <dir>` writes the fourteen sources out as files.
+system — and `erpl-rev abap export <dir>` writes the fifteen sources out as files.
 See [`INSTALL.md`](docs/INSTALL.md).)
 
 Then start the server and go round again:
