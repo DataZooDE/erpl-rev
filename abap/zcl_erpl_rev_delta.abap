@@ -1475,6 +1475,9 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     ENDWHILE.
     " Cleanup is best-effort and never fails the cycle (HLD FR-4).
     ape_stop( lv_uuid ).
+    " Also after an error. The subscription is for this scan only, and its
+    " triggers in SAP would go on logging for nobody.
+    ape_erase_for_graph( lv_uuid ).
     IF rs-error IS NOT INITIAL. RETURN. ENDIF.
     IF lv_done = abap_false.
       " No merge ran (the server only merges on lastBatch), so the target is
@@ -1483,7 +1486,6 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
                  |target untouched)|.
       RETURN.
     ENDIF.
-    ape_erase_for_graph( lv_uuid ).
     rs-rows = lv_rows.
     GET TIME STAMP FIELD DATA(lv_ts).
     rs-wm = condense( |{ lv_ts }| ).

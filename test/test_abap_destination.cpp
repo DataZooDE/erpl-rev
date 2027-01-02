@@ -353,3 +353,12 @@ TEST_CASE("abap: the periodic job pauses a failing target too", "[abap][schedule
     CHECK(Has(body, "parked_until"));
     CHECK(Has(body, "'BLOCKED'"));
 }
+
+TEST_CASE("abap: a refused APE_FULL run leaves no subscription behind", "[abap][ape]") {
+    const std::string body = Method("ZCL_ERPL_REV_DELTA", "run_ape_full");
+    const auto stop = body.find("ape_stop( lv_uuid )");
+    const auto erase = body.find("ape_erase_for_graph( lv_uuid )");
+    REQUIRE(stop != std::string::npos);
+    REQUIRE(erase != std::string::npos);
+    CHECK(body.find("RETURN.", stop) > erase);
+}
