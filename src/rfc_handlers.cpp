@@ -1068,6 +1068,7 @@ extern "C" RFC_RC SAP_API ZPlanImpl(RFC_CONNECTION_HANDLE,
             else throw std::runtime_error("SPLIT: unknown strategy '" + strat +
                                           "'. Known: records, size, time, fiscal, list, key.");
             req.part_col = JsonField(params, "part_col");
+            req.part_numeric = JsonField(params, "part_numeric") == "true";
             req.user_where = JsonField(params, "where");
             const auto lr = JsonField(params, "limit_rows");
             const auto lm = JsonField(params, "limit_mb");

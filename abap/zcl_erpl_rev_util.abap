@@ -310,6 +310,12 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
       IMPORTING it_fields     TYPE tt_field
       RETURNING VALUE(rv_col) TYPE string.
 
+    "! Is a column of this DDIC type a number? Open SQL compares it with plain
+    "! numbers only, and digits in a text (NUMC, CHAR) with quoted text only.
+    CLASS-METHODS is_number
+      IMPORTING iv_datatype TYPE csequence
+      RETURNING VALUE(rv)   TYPE abap_bool.
+
     "! Recommend a parallel job count for a row count. Below iv_min rows parallel
     "! isn't worth the job-dispatch overhead -> 1 (serial). Otherwise aim for
     "! ~iv_target rows per job, clamped to [2, iv_cap].
@@ -1599,7 +1605,16 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     " partition column width (zero-padded NUMC/INT key)
     DATA(lv_pc) = to_upper( CONV string( iv_part_col ) ).
     DATA lv_len TYPE i.
-    LOOP AT ld-fields INTO DATA(lf) WHERE name = lv_pc. lv_len = lf-length. ENDLOOP.
+    DATA lv_num TYPE abap_bool.
+    LOOP AT ld-fields INTO DATA(lf) WHERE name = lv_pc.
+      lv_len = lf-length.
+      lv_num = is_number( lf-datatype ).
+      " The ranges are whole numbers: 1.5 would fall between two of them.
+      IF lf-decimals > 0.
+        rs-error = |partition column { lv_pc } has decimals; choose a whole number|.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
     IF lv_len = 0. rs-error = |partition column { lv_pc } not found|. RETURN. ENDIF.
 
     " min/max of the partition column at the SAP source (honoring iv_where + any
@@ -1649,8 +1664,10 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
       IF lv_lo > lv_max. EXIT. ENDIF.   " more jobs than distinct keys
       DATA(lv_los) = condense( |{ lv_lo }| ).
       DATA(lv_his) = condense( |{ lv_hi }| ).
-      DATA(lv_range) = |{ lv_pc } BETWEEN '{ lv_los WIDTH = lv_len ALIGN = RIGHT PAD = '0' }'| &&
-                       | AND '{ lv_his WIDTH = lv_len ALIGN = RIGHT PAD = '0' }'|.
+      DATA(lv_range) = COND string( WHEN lv_num = abap_true
+        THEN |{ lv_pc } BETWEEN { lv_los } AND { lv_his }|
+        ELSE |{ lv_pc } BETWEEN '{ lv_los WIDTH = lv_len ALIGN = RIGHT PAD = '0' }'| &&
+             | AND '{ lv_his WIDTH = lv_len ALIGN = RIGHT PAD = '0' }'| ).
       APPEND VALUE #( portion_no = lv_i
                       predicate  = COND string( WHEN iv_where IS NOT INITIAL
                                                 THEN |( { iv_where } ) AND ( { lv_range } )|
@@ -1697,6 +1714,11 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
       ENDIF.
     ENDLOOP.
     rv_col = COND string( WHEN lv_best_key IS NOT INITIAL THEN lv_best_key ELSE lv_best_any ).
+  ENDMETHOD.
+
+  METHOD is_number.
+    rv = xsdbool( iv_datatype = 'INT1' OR iv_datatype = 'INT2' OR iv_datatype = 'INT4'
+               OR iv_datatype = 'INT8' OR iv_datatype = 'DEC' ).
   ENDMETHOD.
 
   METHOD recommend_jobs.

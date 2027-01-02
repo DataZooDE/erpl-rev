@@ -371,7 +371,22 @@ CLASS zcl_erpl_rev_clidrv IMPLEMENTATION.
             ev_error = |{ lv_ms } has no rows to load|.
             RETURN.
           ENDIF.
-          lv_facts = |"range_min":"{ condense( CONV string( lv_mn ) ) }",| &&
+          " A number column: no quotes in the portions. The sign stands behind
+          " the number in a text, and the server wants it in front.
+          DATA(ls_md) = zcl_erpl_rev_util=>describe_table(
+            iv_tab = lv_ms iv_target = lv_mt iv_columns = `` ).
+          READ TABLE ls_md-fields INTO DATA(ls_mf) WITH KEY name = to_upper( lv_pc ).
+          IF sy-subrc = 0 AND zcl_erpl_rev_util=>is_number( ls_mf-datatype ) = abap_true.
+            IF ls_mf-decimals > 0.
+              ev_error = |{ lv_pc } has decimals; choose a whole number for --part-col|.
+              RETURN.
+            ENDIF.
+            lv_facts = `"part_numeric":true,`.
+            IF lv_mn CS '-'. lv_mn = |-{ translate( val = lv_mn from = `- ` to = `` ) }|. ENDIF.
+            IF lv_mx CS '-'. lv_mx = |-{ translate( val = lv_mx from = `- ` to = `` ) }|. ENDIF.
+          ENDIF.
+          lv_facts = lv_facts &&
+                     |"range_min":"{ condense( CONV string( lv_mn ) ) }",| &&
                      |"range_max":"{ condense( CONV string( lv_mx ) ) }",| &&
                      |"total_rows":{ lv_tot },|.
         ELSE.

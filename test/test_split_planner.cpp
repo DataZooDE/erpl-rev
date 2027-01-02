@@ -223,3 +223,41 @@ TEST_CASE("split: a histogram still wins when one is supplied", "[split]") {
     const auto p = PlanSplit(r);
     CHECK(p.size() == 2);   // 60 + 60 exceeds 100, so they do not merge
 }
+
+TEST_CASE("split: a number column is compared with numbers", "[split]") {
+    // ABAP refuses a quoted literal for INT4, and padding does not help a number.
+    auto r = Base();
+    r.strategy = Strategy::Records;
+    r.part_numeric = true;
+    r.limit_rows = 10;
+    r.total_rows = 20;
+    r.range_min = "-5";
+    r.range_max = "14";
+    auto p = PlanSplit(r);
+    REQUIRE(p.size() == 2);
+    CHECK(p[0].predicate == "belnr >= -5 AND belnr <= 4");
+    CHECK(p[1].predicate == "belnr >= 5 AND belnr <= 14");
+
+    // The whole range of INT8 must not overflow on the way.
+    r.range_min = "-9223372036854775808";
+    r.range_max = "9223372036854775807";
+    p = PlanSplit(r);
+    REQUIRE(p.size() == 2);
+    CHECK(p[0].predicate == "belnr >= -9223372036854775808 AND belnr <= -1");
+    CHECK(p[1].predicate == "belnr >= 0 AND belnr <= 9223372036854775807");
+
+    // Buckets and lists, and nothing but a number gets in unquoted.
+    r.histogram = {{"-3", 5}, {"7", 5}};
+    CHECK(PlanSplit(r).at(0).predicate == "belnr >= -3 AND belnr <= 7");
+    r.strategy = Strategy::List;
+    r.explicit_ranges = {{"1", "2 OR 1 = 1"}};
+    CHECK_THROWS(PlanSplit(r));
+    // A text column of digits keeps its quotes and its width.
+    r = Base();
+    r.strategy = Strategy::Records;
+    r.limit_rows = 10;
+    r.total_rows = 20;
+    r.range_min = "0001";
+    r.range_max = "0020";
+    CHECK(PlanSplit(r).at(0).predicate == "belnr >= '0001' AND belnr <= '0010'");
+}

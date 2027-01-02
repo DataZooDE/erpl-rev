@@ -30,6 +30,9 @@ struct Range {
 struct SplitRequest {
     Strategy strategy = Strategy::Key;
     std::string part_col;
+    // The column is a number (INT, DEC), not digits in a text (NUMC, CHAR): its
+    // literals have no quotes and no leading zeros, and may be negative.
+    bool part_numeric = false;
     std::string user_where;
 
     // Records / Size

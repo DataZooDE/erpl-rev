@@ -314,3 +314,10 @@ TEST_CASE("abap: triggers are dropped only after the server agreed", "[abap][cdc
     CHECK(Has(body, "iv_replace = abap_true"));
     CHECK(Has(Method("ZCL_ERPL_REV_CLIDRV", "execute"), "iv_key = 'replace'"));
 }
+
+TEST_CASE("abap: a parallel load knows a number column", "[abap]") {
+    const std::string body = Method("ZCL_ERPL_REV_UTIL", "replicate_parallel");
+    CHECK(Has(body, "is_number( "));
+    CHECK(Has(body, "BETWEEN { lv_los } AND { lv_his }"));
+    CHECK(Has(Method("ZCL_ERPL_REV_CLIDRV", "execute"), R"("part_numeric":true)"));
+}
