@@ -36,13 +36,13 @@ CLASS zcl_erpl_rev_cdc DEFINITION PUBLIC FINAL CREATE PUBLIC.
       `^CREATE SEQUENCE "%N%_SEQ" START WITH 1 INCREMENT BY 1$`.
     CONSTANTS c_sql_log TYPE string VALUE
       `^CREATE COLUMN TABLE "%N%_LOG" \((?:"[^"]+" ` &
-      `(?:NVARCHAR\([0-9]+\)|VARBINARY\(5000\)|BIGINT|TIMESTAMP),?)++\)$`.
+      `(?:NVARCHAR\([0-9]+\)|VARBINARY\(5000\)|BIGINT|TIMESTAMP),?)+\)$`.
     CONSTANTS c_sql_trigger TYPE string VALUE
       `^CREATE TRIGGER "%N%_[IUD]" AFTER (?:INSERT|UPDATE|DELETE) ON "([^"]+)" ` &
       `REFERENCING (?:OLD ROW AS oldr|NEW ROW AS newr) FOR EACH ROW BEGIN `.
     " Its body; one literal holds 255 characters at most.
     CONSTANTS c_sql_body TYPE string VALUE
-      `INSERT INTO "%N%_LOG" \((?:"[^"]+",?)++\) VALUES \((?::(?:oldr|newr)\."[^"]+",)++` &
+      `INSERT INTO "%N%_LOG" \((?:"[^"]+",?)+\) VALUES \((?::(?:oldr|newr)\."[^"]+",)+` &
       `'[IUD]',"%N%_SEQ"\.NEXTVAL,CURRENT_TIMESTAMP\); END$`.
     CONSTANTS c_sql_drop TYPE string VALUE
       `^DROP (?:TRIGGER "%N%_[IUD]"|TABLE "%N%_LOG"|SEQUENCE "%N%_SEQ")$`.
@@ -51,7 +51,7 @@ CLASS zcl_erpl_rev_cdc DEFINITION PUBLIC FINAL CREATE PUBLIC.
     CONSTANTS c_sql_read TYPE string VALUE
       `^\(SELECT (?:(?:"[^"]+"|BINTOHEX\("[^"]+"\) AS "[^"]+"|` &
       `CAST\("[^"]+" AS INTEGER\) AS "[^"]+"|` &
-      `TO_VARCHAR\("_TS", 'YYYYMMDDHH24MISS'\) AS "_TS"),?)++ ` &
+      `TO_VARCHAR\("_TS", 'YYYYMMDDHH24MISS'\) AS "_TS"),?)+ ` &
       `FROM "(%N%_LOG)"\) AS LOGREAD$`.
     CONSTANTS c_sql_probe TYPE string VALUE
       `^SELECT (?:TABLE_NAME FROM SYS\.TABLES|SEQUENCE_NAME FROM SYS\.SEQUENCES|` &
@@ -341,12 +341,16 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
 
   METHOD fits.
     CLEAR ev_name.
-    " \Q..\E: a destination may hold characters that mean something in a pattern.
-    " (?-x): without it ABAP skips the blanks of a pattern.
-    DATA(lv_pat) = `(?-x)` && replace( val = iv_shape sub = `%N%` occ = 0
-                            with = `\Q` && stem( ) && `\E[A-Z0-9_]+` ).
-    FIND PCRE lv_pat IN iv_sql SUBMATCHES ev_name.
+    " One line, because ^ and $ of a REGEX stand for the ends of each line.
+    IF iv_sql CA cl_abap_char_utilities=>cr_lf OR iv_sql CS `%N%`. RETURN. ENDIF.
+    " The names become %N%... in the statement as well, not the other way round: a
+    " destination may hold characters that mean something in a pattern. REGEX and
+    " not PCRE, which needs 7.55.
+    DATA(lv_sql) = replace( val = iv_sql sub = `"` && stem( ) with = `"%N%` occ = 0 ).
+    DATA(lv_pat) = replace( val = iv_shape sub = `%N%` with = `%N%[A-Z0-9_]+` occ = 0 ).
+    FIND REGEX lv_pat IN lv_sql SUBMATCHES ev_name.
     rv = xsdbool( sy-subrc = 0 ).
+    ev_name = replace( val = ev_name sub = `%N%` with = stem( ) ).
   ENDMETHOD.
 
   METHOD exec_native.
@@ -453,7 +457,7 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
     DATA lv_log TYPE string.
     IF fits( EXPORTING iv_sql = ls-read_from iv_shape = c_sql_read
              IMPORTING ev_name = lv_log ) = abap_false
-       OR lv_log <> stem( ) && replace( val = to_upper( ls-source ) pcre = `[^A-Z0-9]`
+       OR lv_log <> stem( ) && replace( val = to_upper( ls-source ) regex = `[^A-Z0-9]`
                                         with = `_` occ = 0 ) && `_LOG`.
       rs-error = |not the change log of { ls-source }, so it was not read: { ls-read_from }|.
       RETURN.
@@ -622,7 +626,7 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
       LOOP AT it_key_cols INTO DATA(lv_col).
         DATA lv_val TYPE string.
         CLEAR lv_val.
-        " (?i) because the CASE of the JSON key is not ours to predict. The
+        " IGNORING CASE because the CASE of the JSON key is not ours to predict. The
         " staging table is created by replicate_native from the HANA log, whose
         " columns are upper case, and DuckDB reports a column by the name it
         " stores -- so the rows come back as {"MANDT":...} however the server
@@ -636,8 +640,8 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
         " braces are expression delimiters, and a regex character class that
         " needs a literal '}' cannot be expressed there without escaping every
         " one of them.
-        DATA(lv_pat) = `(?i)"` && lv_col && `"\s*:\s*"?([^",` && `}` && `]*)"?`.
-        FIND PCRE lv_pat IN lv_obj SUBMATCHES lv_val.
+        DATA(lv_pat) = `"` && lv_col && `"\s*:\s*"?([^",` && `}` && `]*)"?`.
+        FIND REGEX lv_pat IN lv_obj IGNORING CASE SUBMATCHES lv_val.
         APPEND lv_val TO lt_tuple.
       ENDLOOP.
       " Skip a fragment that yielded nothing for EVERY key part: a trailing
@@ -679,7 +683,7 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
   METHOD json_int.
     DATA lv_val TYPE string.
     DATA(lv_pat) = `"` && iv_key && `"\s*:\s*(-?[0-9]+)`.
-    FIND PCRE lv_pat IN iv_json SUBMATCHES lv_val.
+    FIND REGEX lv_pat IN iv_json SUBMATCHES lv_val.
     IF sy-subrc = 0.
       rv = lv_val.
     ENDIF.

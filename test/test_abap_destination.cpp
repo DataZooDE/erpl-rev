@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <regex>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -378,4 +379,15 @@ TEST_CASE("abap: a trigger target runs wherever a target is run", "[abap][cdc]")
     for (const auto &a : erpl_rev::abap::ProductionAssets()) order.push_back(a.name);
     CHECK(std::find(order.begin(), order.end(), "ZCL_ERPL_REV_CDC") <
           std::find(order.begin(), order.end(), "ZCL_ERPL_REV_DELTA"));
+}
+
+TEST_CASE("abap: no statement needs a release after 7.40", "[abap][release]") {
+    // PCRE came with 7.55, in FIND and REPLACE as well as in the string functions.
+    const std::regex pcre(R"(\bPCRE\b|\bpcre\s*=)");
+    for (const auto &a : abap::ProductionAssets()) {
+        INFO(a.name);
+        std::istringstream in(Code(a.text));
+        for (std::string line; std::getline(in, line);)
+            if (std::regex_search(line, pcre)) CHECK(line == "");
+    }
 }

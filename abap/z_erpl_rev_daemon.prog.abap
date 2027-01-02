@@ -276,16 +276,16 @@ FORM run_planned_cycles USING iv_plan TYPE string.
     DATA lv_target TYPE string.
     DATA lv_load   TYPE string.
     CLEAR: lv_target, lv_load.
-    FIND PCRE '"target"\s*:\s*"([^"]*)"' IN lv_obj SUBMATCHES lv_target.
+    FIND REGEX '"target"\s*:\s*"([^"]*)"' IN lv_obj SUBMATCHES lv_target.
     IF sy-subrc <> 0 OR lv_target IS INITIAL. CONTINUE. ENDIF.
-    FIND PCRE '"load_type"\s*:\s*"([^"]*)"' IN lv_obj SUBMATCHES lv_load.
+    FIND REGEX '"load_type"\s*:\s*"([^"]*)"' IN lv_obj SUBMATCHES lv_load.
     IF lv_load IS INITIAL. lv_load = 'D'. ENDIF.
     " The plan has always said which METHOD each cycle is, and nothing read it:
     " every planned cycle went through the watermark and snapshot code. A
     " trigger target needs its own handling below, as its work is never detached.
     DATA lv_method TYPE string.
     CLEAR lv_method.
-    FIND PCRE '"method"\s*:\s*"([^"]*)"' IN lv_obj SUBMATCHES lv_method.
+    FIND REGEX '"method"\s*:\s*"([^"]*)"' IN lv_obj SUBMATCHES lv_method.
 
     " The plan's own size decision, honoured.
     "
@@ -301,7 +301,7 @@ FORM run_planned_cycles USING iv_plan TYPE string.
     " governed nothing.
     DATA lv_worker TYPE string.
     CLEAR lv_worker.
-    FIND PCRE '"worker"\s*:\s*(true|false)' IN lv_obj SUBMATCHES lv_worker.
+    FIND REGEX '"worker"\s*:\s*(true|false)' IN lv_obj SUBMATCHES lv_worker.
 
     IF lv_method = 'CDC'.
       " Inline, and deliberately not detachable: the per-target worker report

@@ -22,7 +22,7 @@ CLASS zcl_erpl_rev_slttest IMPLEMENTATION.
   METHOD col_count.
     DATA(q) = zcl_erpl_rev_util=>query(
       |SELECT count(*) AS c FROM (DESCRIBE { iv_target })| ).
-    FIND PCRE '"c":(\d+)' IN q-rows SUBMATCHES DATA(lv_n).
+    FIND REGEX '"c":([0-9]+)' IN q-rows SUBMATCHES DATA(lv_n).
     IF lv_n CO '0123456789'. rv = CONV i( lv_n ). ENDIF.
   ENDMETHOD.
 
@@ -35,7 +35,7 @@ CLASS zcl_erpl_rev_slttest IMPLEMENTATION.
 
   METHOD row_count.
     DATA(q) = zcl_erpl_rev_util=>query( |SELECT count(*) AS c FROM { iv_target }| ).
-    FIND PCRE '"c":(\d+)' IN q-rows SUBMATCHES DATA(lv_n).
+    FIND REGEX '"c":([0-9]+)' IN q-rows SUBMATCHES DATA(lv_n).
     IF lv_n CO '0123456789'. rv = CONV i( lv_n ). ENDIF.
   ENDMETHOD.
 

@@ -1132,9 +1132,11 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD tables_in.
-    DATA(lv_text) = replace( val = CONV string( iv_text ) pcre = `'(?:[^']|'')*'` with = `''` occ = 0 ).
-    lv_text = replace( val = lv_text pcre = '`(?:[^`]|``)*`' with = `''` occ = 0 ).
-    FIND ALL OCCURRENCES OF PCRE `(?i)\b(?:FROM|JOIN)[\s(]+([\w/$]+)` IN lv_text RESULTS DATA(lt_hit).
+    " A doubled quote in a literal: two literals side by side, and both go.
+    DATA(lv_text) = replace( val = CONV string( iv_text ) regex = `'[^']*'` with = `''` occ = 0 ).
+    lv_text = replace( val = lv_text regex = '`[^`]*`' with = `''` occ = 0 ).
+    FIND ALL OCCURRENCES OF REGEX `\b(?:FROM|JOIN)[[:space:](]+([[:alnum:]_/$]+)` IN lv_text
+      IGNORING CASE RESULTS DATA(lt_hit).
     LOOP AT lt_hit INTO DATA(ls_hit).
       READ TABLE ls_hit-submatches INTO DATA(ls_sub) INDEX 1.
       APPEND to_upper( substring( val = lv_text off = ls_sub-offset len = ls_sub-length ) ) TO rt.
@@ -1144,8 +1146,8 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
   METHOD check_source.
     DATA(lv_tab) = to_upper( condense( CONV string( iv_tab ) ) ).
     " A FROM clause could name more tables than the one that is checked.
-    FIND PCRE `^[\w/$]{1,30}$` IN lv_tab.
-    IF sy-subrc <> 0.
+    IF lv_tab IS INITIAL OR strlen( lv_tab ) > 30
+       OR lv_tab CN `ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_/$`.
       rv_error = |not the name of a table or view: { lv_tab }|.
       RETURN.
     ENDIF.
@@ -2188,7 +2190,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
       IF ii_progress IS BOUND.
         DATA(lv_done) = lv_started - lv_open.
         DATA(lqc) = query( |SELECT count(*) AS c FROM { iv_target }| ).
-        FIND PCRE '"c":(\d+)' IN lqc-rows SUBMATCHES DATA(lv_loaded).
+        FIND REGEX '"c":([0-9]+)' IN lqc-rows SUBMATCHES DATA(lv_loaded).
         ii_progress->note(
           iv_text = |mass load: { lv_done }/{ lv_started } portions done, { lv_loaded } rows|
           iv_done = lv_done iv_total = lv_started ).
@@ -2222,7 +2224,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     ENDIF.
 
     DATA(lq) = query( |SELECT count(*) AS c FROM { iv_target }| ).
-    FIND PCRE '"c":(\d+)' IN lq-rows SUBMATCHES DATA(lv_c).
+    FIND REGEX '"c":([0-9]+)' IN lq-rows SUBMATCHES DATA(lv_c).
     rs-rows_affected = lv_c.
   ENDMETHOD.
 
@@ -2317,7 +2319,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
         " bytes -- across 3000 rows x 390 columns.
       WHEN OTHERS.                             " CHAR/CLNT/NUMC/CUKY/UNIT/LANG/...
         rv = CONV string( <v> ).
-        REPLACE PCRE '\s+$' IN rv WITH ``.    " right-trim (CHAR is blank-padded)
+        REPLACE REGEX '[[:space:]]+\z' IN rv WITH ``.    " right-trim (CHAR is blank-padded)
     ENDCASE.
   ENDMETHOD.
 

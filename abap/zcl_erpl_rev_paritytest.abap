@@ -141,7 +141,7 @@ CLASS zcl_erpl_rev_paritytest IMPLEMENTATION.
       |SELECT string_agg(concat_ws(' ', diff_type, belnr, buzei), ', ') AS s FROM (| &&
       |SELECT * FROM diff_joindiff('{ c_b }','{ iv_target }',| &&
       |['client','bukrs','belnr','gjahr','buzei']) LIMIT 5)| ).
-    FIND PCRE '"[^"]+"\s*:\s*"([^"]*)"' IN ls-rows SUBMATCHES rv.
+    FIND REGEX '"[^"]+"\s*:\s*"([^"]*)"' IN ls-rows SUBMATCHES rv.
     IF sy-subrc <> 0. rv = ls-rows. ENDIF.
   ENDMETHOD.
 

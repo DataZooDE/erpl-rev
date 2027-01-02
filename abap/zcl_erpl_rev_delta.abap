@@ -772,7 +772,7 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     " Greedy to the LAST ']', because a generated DDL string can contain one.
     " A lazy match stops inside the payload and truncates the array.
     DATA(lv_pat) = `"` && iv_key && `"\s*:\s*(\[.*\])`.
-    FIND PCRE lv_pat IN iv_json SUBMATCHES rv.
+    FIND REGEX lv_pat IN iv_json SUBMATCHES rv.
     IF sy-subrc <> 0. rv = `[]`. ENDIF.
   ENDMETHOD.
 
@@ -1342,7 +1342,7 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
   METHOD scalar.
     DATA(ls) = zcl_erpl_rev_util=>query( iv_sql ).
     IF ls-error IS NOT INITIAL. RETURN. ENDIF.
-    FIND PCRE ':\s*(-?[0-9]+)' IN ls-rows SUBMATCHES DATA(lv).
+    FIND REGEX ':\s*(-?[0-9]+)' IN ls-rows SUBMATCHES DATA(lv).
     IF sy-subrc = 0. rv = CONV i( lv ). ENDIF.
   ENDMETHOD.
 
@@ -2221,10 +2221,10 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     " Quoted string first, then a bare number: the server writes run_id and the
     " counts unquoted, and everything else quoted.
     DATA(lv_p1) = `"` && iv_key && `"\s*:\s*"([^"]*)"`.
-    FIND PCRE lv_p1 IN iv_json SUBMATCHES rv.
+    FIND REGEX lv_p1 IN iv_json SUBMATCHES rv.
     IF sy-subrc = 0. RETURN. ENDIF.
     DATA(lv_p2) = `"` && iv_key && `"\s*:\s*(-?[0-9.]+)`.
-    FIND PCRE lv_p2 IN iv_json SUBMATCHES rv.
+    FIND REGEX lv_p2 IN iv_json SUBMATCHES rv.
     IF sy-subrc <> 0. CLEAR rv. ENDIF.
   ENDMETHOD.
 
