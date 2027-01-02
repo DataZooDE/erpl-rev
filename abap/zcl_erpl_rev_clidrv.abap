@@ -435,6 +435,21 @@ CLASS zcl_erpl_rev_clidrv IMPLEMENTATION.
               iv_batch    = 0
               iv_params   = `` ).
             ev_error = ls_mr-error.
+            " Jobs that ended well are no proof that all rows came. Counted again,
+            " because the source may have moved during the load; fewer than both
+            " counts means that rows are missing.
+            IF ev_error IS INITIAL.
+              DATA(lv_after) = lv_tot.
+              TRY.
+                  SELECT COUNT(*) FROM (lv_ms) INTO @lv_after.
+                CATCH cx_root ##NO_HANDLER.
+              ENDTRY.
+              IF ls_mr-rows_affected < lv_tot AND ls_mr-rows_affected < lv_after.
+                ev_error = |{ lv_mt } is not complete: it has { ls_mr-rows_affected } rows, | &&
+                           |{ lv_ms } had { lv_tot } before the load and has { lv_after } now. | &&
+                           |Run the load again.|.
+              ENDIF.
+            ENDIF.
             IF ev_error IS INITIAL.
               ev_result = |{ lines( lt_port ) } portion(s), { ls_mr-rows_affected } rows|.
             ENDIF.

@@ -321,3 +321,16 @@ TEST_CASE("abap: a parallel load knows a number column", "[abap]") {
     CHECK(Has(body, "BETWEEN { lv_los } AND { lv_his }"));
     CHECK(Has(Method("ZCL_ERPL_REV_CLIDRV", "execute"), R"("part_numeric":true)"));
 }
+
+TEST_CASE("abap: a mass run compares what it loaded with the source", "[abap][driver]") {
+    const std::string body = Method("ZCL_ERPL_REV_CLIDRV", "execute");
+    const auto from = body.find("WHEN 'mass_run'."), to = body.find("WHEN 'cdc_provision'.");
+    REQUIRE(from < to);
+    const std::string branch = body.substr(from, to - from);
+    const auto load = branch.find("replicate_portions(");
+    REQUIRE(load != std::string::npos);
+    // Counted again afterwards: the source may have moved while the jobs ran.
+    CHECK(branch.find("SELECT COUNT(*)", load) != std::string::npos);
+    CHECK(branch.find("is not complete", load) != std::string::npos);
+    CHECK(branch.find("ls_mr-rows_affected < ", load) != std::string::npos);
+}

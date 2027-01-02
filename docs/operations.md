@@ -108,7 +108,9 @@ erpl-rev mass run --target hist --source BSEG --part-col BELNR \
 
 The server cuts the portions and persists them before any worker starts, and
 ABAP supplies only facts — the partition column's bounds and a row count — so
-one code path cuts every strategy.
+one code path cuts every strategy. At the end the run compares the rows in the target
+with the source, counted before and after the load. Fewer than both is an error
+("is not complete"), and the target stays as it is for you to look at.
 
 **A mass load is parallel, not resumable.** If it dies part-way, re-run it: the
 target is rebuilt from scratch. The persisted portion list records what was
