@@ -457,7 +457,8 @@ CLASS zcl_erpl_rev_clidrv IMPLEMENTATION.
         ELSE.
           ev_error = zcl_erpl_rev_cdc=>provision(
             iv_target = lv_pt iv_source = lv_psrc
-            iv_keys   = lv_pkey iv_mode  = lv_pm ).
+            iv_keys   = lv_pkey iv_mode  = lv_pm
+            iv_replace = xsdbool( jstr( iv_json = iv_params iv_key = 'replace' ) = 'true' ) ).
           IF ev_error IS INITIAL.
             ev_result = |{ lv_pm } triggers provisioned on { lv_psrc } for { lv_pt }|.
           ENDIF.

@@ -109,8 +109,18 @@ DATA(r) = zcl_erpl_rev_cdc=>run( 'cdc_wm' ).   " r-ins / r-upd / r-del / r-appli
 zcl_erpl_rev_cdc=>teardown( 'cdc_wm' ).
 ```
 
-`run` is what a periodic job calls (like the watermark/snapshot tiers). Provisioning is
-idempotent — it best-effort drops any leftover objects first, so it is safe to re-run.
+`run` is what a periodic job calls (like the watermark/snapshot tiers). Leftover
+objects of a registration that is gone are dropped first, as far as possible.
+
+**A target that captures already is refused.** Provisioning drops the triggers and the
+log, and with them every change that no cycle has fetched yet. So `cdc provision` on a
+target whose status is `SEEDED`, `ACTIVE`, `INCONSISTENT` or `ERROR` changes nothing and
+says what to do instead:
+
+- objects are missing or disabled: `erpl-rev cdc repair --target cdc_wm`;
+- you want another `--mode` or to start over: add `--replace` (in ABAP
+  `iv_replace = abap_true`), then load the target again with `erpl-rev replicate`,
+  because changes may be lost in between.
 
 ## With a second server
 

@@ -130,7 +130,8 @@ rows are missing.
 
 `repair` recreates only the objects the probe found missing. It does not re-run
 the provisioning, which would recreate the shadow table and reset the position,
-discarding every change captured since.
+discarding every change captured since. For that reason `cdc provision` refuses a
+target that captures already, unless you add `--replace`.
 
 ## Adding and removing a server
 

@@ -253,6 +253,12 @@ Re-measure on your own hardware before quoting a number.
   re-provisioned.** Changing a target's mode re-creates its triggers, so it is
   something you ask for, not something an upgrade does to you.
 - The default for a *new* provision is still `DELETE_ONLY`.
+- **`cdc provision` no longer starts over by itself.** On a target that captures
+  already it used to drop the triggers and the log, with the changes not fetched yet.
+  It is now refused; `--replace` does it, and the target needs a new load afterwards.
+  If a script of yours provisions before each start, take that step out of it. The
+  refusal comes from the server, so it applies as soon as you upgrade the binary;
+  `--replace` needs the new ABAP objects.
 
 See [`cdc.md`](cdc.md).
 

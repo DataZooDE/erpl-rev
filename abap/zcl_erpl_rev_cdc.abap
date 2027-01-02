@@ -86,6 +86,10 @@ CLASS zcl_erpl_rev_cdc DEFINITION PUBLIC FINAL CREATE PUBLIC.
                 iv_source TYPE string
                 iv_keys   TYPE string
                 iv_mode   TYPE string DEFAULT 'DELETE_ONLY'
+                " A target that captures already is refused, because its log may hold
+                " changes that no cycle fetched. True: drop them and start over; load
+                " the target again afterwards.
+                iv_replace TYPE abap_bool DEFAULT abap_false
       RETURNING VALUE(rv_error) TYPE string.
 
     "! Run one CDC cycle: stage the new log rows (seq > position), apply them in the
@@ -405,6 +409,19 @@ CLASS zcl_erpl_rev_cdc IMPLEMENTATION.
     plan( EXPORTING iv_target = iv_target iv_action = 'PROVISION'
                     iv_source = iv_source iv_keys = iv_keys iv_mode = iv_mode
           IMPORTING es_plan = ls ev_error = rv_error ).
+    IF iv_replace = abap_true AND rv_error CS 'already captures'.
+      " The old objects go first: the source or the mode may have changed.
+      plan( EXPORTING iv_target = iv_target iv_action = 'DISABLE'
+            IMPORTING es_plan = ls ev_error = rv_error ).
+      IF rv_error IS NOT INITIAL. RETURN. ENDIF.
+      LOOP AT ls-teardown_ddl INTO DATA(lv_old).
+        exec_native( iv_sql = lv_old iv_ddl = abap_true ).
+      ENDLOOP.
+      CLEAR ls.
+      plan( EXPORTING iv_target = iv_target iv_action = 'PROVISION'
+                      iv_source = iv_source iv_keys = iv_keys iv_mode = iv_mode
+            IMPORTING es_plan = ls ev_error = rv_error ).
+    ENDIF.
     IF rv_error IS NOT INITIAL. RETURN. ENDIF.
     " Drop any leftover objects from a prior run first (best-effort) so provisioning
     " is idempotent even when the server's DuckDB state was reset but the SAP-side

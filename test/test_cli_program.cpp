@@ -335,4 +335,20 @@ TEST_CASE("program: a load says when its target may shrink", "[program][reload]"
         }
     }
 }
+
+TEST_CASE("program: cdc provision starts over only when it is said", "[program][cdc]") {
+    for (const bool replace : {false, true}) {
+        Home h;
+        const auto file = h.File("q.duckdb", "ERPL_REV");
+        std::vector<std::string> args = {"cdc", "provision", "--target", "t", "--yes", "--queue-only",
+                                         "--db", file};
+        if (replace) args.push_back("--replace");
+        const Run r = h.Program(args);
+        INFO(r.out);
+        CHECK(r.code == 3);   // queued, not run
+        erpl_rev::DuckDbBridge db(file);
+        CHECK(db.Query("SELECT params::JSON->>'replace' AS r FROM _erpl_rev_cli_cmd").rows.at(0) ==
+              (replace ? R"({"r":"true"})" : R"({"r":"false"})"));
+    }
+}
 #endif

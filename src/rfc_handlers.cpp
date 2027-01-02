@@ -449,7 +449,13 @@ extern "C" RFC_RC SAP_API ZCdcPlanImpl(RFC_CONNECTION_HANDLE,
         std::string plat = platform.empty() ? (st.platform.empty() ? "HANA" : st.platform) : platform;
         if (src.empty() || ks.empty())
             throw std::runtime_error("CDC: source and keys required to plan " + target);
-        if (action != "PROVISION") CheckCdcOwner(target, st);
+        if (action != "PROVISION") {
+            CheckCdcOwner(target, st);
+        } else {
+            const auto why = cdc::AlreadyCapturing(g_destination, target, st.source, st.log_table,
+                                                   st.exists ? st.status : "");
+            if (!why.empty()) throw std::runtime_error(why);
+        }
 
         CdcSpec spec;
         spec.source = src;

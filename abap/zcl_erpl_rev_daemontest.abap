@@ -177,7 +177,8 @@ CLASS zcl_erpl_rev_daemontest IMPLEMENTATION.
 
     DATA(lv_cpe) = zcl_erpl_rev_cdc=>provision(
       iv_target = 'dmn_cdc' iv_source = 'ZDELTA_ALL'
-      iv_keys = 'CLIENT,BUKRS,BELNR,GJAHR,BUZEI' iv_mode = 'KEYS_IUD' ).
+      iv_keys = 'CLIENT,BUKRS,BELNR,GJAHR,BUZEI' iv_mode = 'KEYS_IUD'
+      iv_replace = abap_true ).
     ok( cond = xsdbool( lv_cpe IS INITIAL )
         what = 'DAEMON-CDC: the trigger target provisioned' detail = lv_cpe ).
 

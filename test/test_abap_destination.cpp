@@ -305,3 +305,12 @@ TEST_CASE("abap: a full load looks at the source before it drops its target", "[
     CHECK(Has(Method("ZCL_ERPL_REV_DELTA", "run_snapshot"), "iv_allow_empty = abap_true"));
     CHECK(Has(Method("ZCL_ERPL_REV_CDC", "run"), "iv_allow_empty = abap_true"));
 }
+
+TEST_CASE("abap: triggers are dropped only after the server agreed", "[abap][cdc]") {
+    const std::string body = Method("ZCL_ERPL_REV_CDC", "provision");
+    const auto ask = body.find("iv_action = 'PROVISION'");
+    REQUIRE(ask != std::string::npos);
+    CHECK(ask < body.find("exec_native("));
+    CHECK(Has(body, "iv_replace = abap_true"));
+    CHECK(Has(Method("ZCL_ERPL_REV_CLIDRV", "execute"), "iv_key = 'replace'"));
+}

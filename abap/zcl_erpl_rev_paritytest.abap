@@ -231,7 +231,8 @@ CLASS zcl_erpl_rev_paritytest IMPLEMENTATION.
     sql( |INSERT INTO _erpl_rev_delta_state (target, method, source_from, keys, | &&
          |log_enabled) VALUES ('par_keys','CDC','{ c_src }','{ c_keys }',true)| ).
     DATA(lv_pk) = zcl_erpl_rev_cdc=>provision(
-      iv_target = 'par_keys' iv_source = c_src iv_keys = c_keys iv_mode = 'KEYS_IUD' ).
+      iv_target = 'par_keys' iv_source = c_src iv_keys = c_keys iv_mode = 'KEYS_IUD'
+      iv_replace = abap_true ).
     ok( cond = xsdbool( lv_pk IS INITIAL )
         what = 'PARITY KEYS_IUD: provisioned' detail = lv_pk ).
 
@@ -276,7 +277,8 @@ CLASS zcl_erpl_rev_paritytest IMPLEMENTATION.
     sql( |INSERT INTO _erpl_rev_delta_state (target, method, source_from, keys, | &&
          |log_enabled) VALUES ('par_img','CDC','{ c_src }','{ c_keys }',true)| ).
     DATA(lv_pi) = zcl_erpl_rev_cdc=>provision(
-      iv_target = 'par_img' iv_source = c_src iv_keys = c_keys iv_mode = 'IMAGE_IUD' ).
+      iv_target = 'par_img' iv_source = c_src iv_keys = c_keys iv_mode = 'IMAGE_IUD'
+      iv_replace = abap_true ).
     ok( cond = xsdbool( lv_pi IS INITIAL )
         what = 'PARITY IMAGE_IUD: provisioned' detail = lv_pi ).
 

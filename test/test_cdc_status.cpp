@@ -218,3 +218,24 @@ TEST_CASE("cdc: the advice for a copied database names server and mode", "[cdc][
     CHECK(ends(ForeignTriggers("ERPL_REV", "cdc_wm", "ZCD_ERPL_REV_QA__SFLIGHT_LOG", "IMAGE_IUD"),
                cmd + "IMAGE_IUD --destination ERPL_REV"));
 }
+
+TEST_CASE("cdc: provisioning a target that captures already is refused", "[cdc][provision]") {
+    using erpl_rev::cdc::AlreadyCapturing;
+    const std::string log = "ZCDC_SFLIGHT_LOG";
+    for (const char *status : {"SEEDED", "ACTIVE", "INCONSISTENT", "ERROR"}) {
+        const auto why = AlreadyCapturing("ERPL_REV", "cdc_wm", "SFLIGHT", log, status);
+        INFO(status);
+        CHECK(why.find("'cdc_wm' already captures changes of SFLIGHT") != std::string::npos);
+        CHECK(why.find(status) != std::string::npos);
+        CHECK(why.find("erpl-rev cdc repair --target cdc_wm") != std::string::npos);
+        CHECK(why.find("--replace") != std::string::npos);
+    }
+    // Never set up, set up by half, or taken down: nothing can get lost.
+    for (const char *status : {"", "PROVISIONED", "DISABLED"})
+        CHECK(AlreadyCapturing("ERPL_REV", "cdc_wm", "SFLIGHT", log, status).empty());
+    // A copied database names the triggers of the other server; this one has none yet.
+    CHECK(AlreadyCapturing("ERPL_REV_QA", "cdc_wm", "SFLIGHT", log, "ACTIVE").empty());
+    // The other commands name the server they are for.
+    CHECK(AlreadyCapturing("ERPL_REV_QA", "cdc_wm", "SFLIGHT", "ZCD_ERPL_REV_QA__SFLIGHT_LOG", "ACTIVE")
+              .find("--destination ERPL_REV_QA") != std::string::npos);
+}

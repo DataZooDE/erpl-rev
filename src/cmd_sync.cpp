@@ -156,7 +156,8 @@ std::string UnknownFlag(const std::vector<std::string> &args, const std::string 
                                         {"--allow-empty-reload", false},
                                         {"--jobs", true}, {"--server-group", true} };
     static const Spec kCdc[]        = { {"--target", true}, {"--all", false},
-                                        {"--mode", true}, {"--reconcile", false} };
+                                        {"--mode", true}, {"--reconcile", false},
+                                        {"--replace", false} };
     static const Spec kRetain[]     = { {"--target", true}, {"--window-days", true} };
 
     const Spec *known = nullptr;
@@ -1074,7 +1075,7 @@ int RunCdc(Options o) {
     if (sub == "provision") {
         if (target.empty()) {
             std::fprintf(stderr,
-                         "erpl-rev cdc provision --target T [--mode MODE]\n"
+                         "erpl-rev cdc provision --target T [--mode MODE] [--replace]\n"
                          "  Register the target first:\n"
                          "    erpl-rev sync create --target T --method CDC "
                          "--source ZTAB --keys CLIENT,ID\n");
@@ -1094,12 +1095,16 @@ int RunCdc(Options o) {
         }
         // This creates real database triggers on a real source table, which is
         // the most consequential thing any CLI verb here does to SAP.
-        if (const int rc = ConsentGate(o, "Create " + mode +
-                                              " database triggers on the source of '" +
-                                              target + "' (" + o.host + ")"))
+        const bool replace = HasFlag(o, "--replace");
+        if (const int rc = ConsentGate(
+                o, (replace ? "Drop the triggers and the log of '" + target +
+                                  "', with the changes not fetched yet, and create "
+                            : std::string("Create ")) +
+                       mode + " database triggers on the source of '" + target + "' (" + o.host + ")"))
             return rc;
         return RunViaDriver(o, "cdc_provision",
-                            BuildParams({{"target", target}, {"mode", mode}}));
+                            BuildParams({{"target", target}, {"mode", mode},
+                                         {"replace", replace ? "true" : "false"}}));
     }
     std::fprintf(stderr, "erpl-rev cdc: expected provision, status or repair.\n");
     return 2;
