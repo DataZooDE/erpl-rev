@@ -49,7 +49,6 @@ static bool Fits(std::string pattern, const std::string &stem, const std::string
             pattern.replace(i, from.size(), to);
     };
     all("%N%", stem + "[A-Z0-9_]+");
-    all(")++", ")+");   // std::regex has no possessive repetition
     return std::regex_match(sql, std::regex(pattern));
 }
 
@@ -76,6 +75,9 @@ TEST_CASE("CDC dialect: the driver class accepts what the server generates, and 
             const CdcPlan p = d.Plan(spec);
             for (const auto &s : p.provision_ddl) { INFO(s); CHECK(ddl(stem, s)); }
             for (const auto &s : p.teardown_ddl) { INFO(s); CHECK(ddl(stem, s)); }
+            // The class refuses a statement of more than one line.
+            for (const auto &s : p.provision_ddl) CHECK(s.find_first_of("\r\n") == std::string::npos);
+            CHECK(p.read_from.find_first_of("\r\n") == std::string::npos);
             CHECK(Fits(shape.at("c_sql_read"), stem, p.read_from));
             std::string prune = p.prune_sql;
             prune.replace(prune.find("%CONF%"), 6, "42");

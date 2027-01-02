@@ -223,3 +223,79 @@ TEST_CASE("split: a histogram still wins when one is supplied", "[split]") {
     const auto p = PlanSplit(r);
     CHECK(p.size() == 2);   // 60 + 60 exceeds 100, so they do not merge
 }
+
+TEST_CASE("split: a date column is cut by days of the calendar", "[split]") {
+    auto r = Base();
+    r.strategy = Strategy::Records;
+    r.part_date = true;
+    r.limit_rows = 10;
+    r.total_rows = 20;
+    r.range_min = "20271201";
+    r.range_max = "20280331";   // 122 days, with a 29 February
+    auto p = PlanSplit(r);
+    REQUIRE(p.size() == 2);
+    CHECK(p[0].predicate == "belnr >= '20271201' AND belnr <= '20280130'");
+    CHECK(p[1].predicate == "belnr >= '20280131' AND belnr <= '20280331'");
+
+    // One day for each portion gives every day of a long time once.
+    r.range_min = "18991230";
+    r.range_max = "21010302";
+    r.limit_rows = 1;
+    r.total_rows = 1000000;
+    p = PlanSplit(r);
+    REQUIRE(p.size() == 73477);
+    CHECK(p[2].predicate == "belnr >= '19000101' AND belnr <= '19000101'");
+    CHECK(p[60].predicate == "belnr >= '19000228' AND belnr <= '19000228'");
+    CHECK(p[61].predicate == "belnr >= '19000301' AND belnr <= '19000301'");
+    CHECK(p.back().predicate == "belnr >= '21010302' AND belnr <= '21010302'");
+
+    // SAP's empty date and its last one.
+    r.range_min = "00000000";
+    r.range_max = "99991231";
+    r.total_rows = 2;
+    p = PlanSplit(r);
+    REQUIRE(p.size() == 2);
+    CHECK(p[0].predicate == "belnr >= '00000000' AND belnr <= '50000702'");
+    CHECK(p[1].predicate == "belnr >= '50000703' AND belnr <= '99991231'");
+
+    r.range_min = "20271399";
+    CHECK_THROWS(PlanSplit(r));
+}
+
+TEST_CASE("split: a number column is compared with numbers", "[split]") {
+    // ABAP refuses a quoted literal for INT4, and padding does not help a number.
+    auto r = Base();
+    r.strategy = Strategy::Records;
+    r.part_numeric = true;
+    r.limit_rows = 10;
+    r.total_rows = 20;
+    r.range_min = "-5";
+    r.range_max = "14";
+    auto p = PlanSplit(r);
+    REQUIRE(p.size() == 2);
+    CHECK(p[0].predicate == "belnr >= -5 AND belnr <= 4");
+    CHECK(p[1].predicate == "belnr >= 5 AND belnr <= 14");
+
+    // The whole range of INT8 must not overflow on the way.
+    r.range_min = "-9223372036854775808";
+    r.range_max = "9223372036854775807";
+    p = PlanSplit(r);
+    REQUIRE(p.size() == 2);
+    CHECK(p[0].predicate == "belnr >= -9223372036854775808 AND belnr <= -1");
+    CHECK(p[1].predicate == "belnr >= 0 AND belnr <= 9223372036854775807");
+
+    // Buckets and lists, and nothing but a number gets in unquoted.
+    r.histogram = {{"-3", 5}, {"7", 5}};
+    CHECK(PlanSplit(r).at(0).predicate == "belnr >= -3 AND belnr <= 7");
+    r.strategy = Strategy::List;
+    r.explicit_ranges = {{"1", "2 OR 1 = 1"}};
+    CHECK_THROWS(PlanSplit(r));
+    // A text column of digits keeps its quotes and its width.
+    r = Base();
+    r.strategy = Strategy::Records;
+    r.limit_rows = 10;
+    r.total_rows = 20;
+    r.range_min = "0001";
+    r.range_max = "0020";
+    CHECK(PlanSplit(r).at(0).predicate == "belnr >= '0001' AND belnr <= '0010'");
+}

@@ -340,3 +340,12 @@ TEST_CASE("another server: ABAP older than it is named as the likely reason", "[
                ContainsSubstring("older and know only ERPL_REV. Upgrade them first"));
     CHECK(ActivationHint(RenderSyncRun("t006", "0123456789")).empty());
 }
+
+TEST_CASE("replicate: a target that may shrink is said to the report", "[abapgen][reload]") {
+    ReplicateParams p;
+    p.table = "T006";
+    p.target = "t006";
+    CHECK(RenderReplicate(p, "0123456789").find("p_shrnk") == std::string::npos);
+    p.allow_empty = true;
+    CHECK_THAT(RenderReplicate(p, "0123456789"), ContainsSubstring("WITH p_shrnk  = abap_true"));
+}

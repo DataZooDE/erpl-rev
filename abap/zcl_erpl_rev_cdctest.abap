@@ -58,8 +58,19 @@ CLASS zcl_erpl_rev_cdctest IMPLEMENTATION.
 
     " Provision delete-only triggers (self-cleans any leftovers from a prior run).
     DATA(lv_pe) = zcl_erpl_rev_cdc=>provision(
-      iv_target = 'cdc_wm' iv_source = 'ZDELTA_WM' iv_keys = 'CLIENT,ID' iv_mode = 'DELETE_ONLY' ).
+      iv_target = 'cdc_wm' iv_source = 'ZDELTA_WM' iv_keys = 'CLIENT,ID' iv_mode = 'DELETE_ONLY'
+      iv_replace = abap_true ).
     ok( cond = xsdbool( lv_pe IS INITIAL ) what = 'CDC provision ok' detail = lv_pe ).
+    " A second time by mistake: refused, and the triggers below still work.
+    DATA(lv_p2) = zcl_erpl_rev_cdc=>provision(
+      iv_target = 'cdc_wm' iv_source = 'ZDELTA_WM' iv_keys = 'CLIENT,ID' iv_mode = 'DELETE_ONLY' ).
+    ok( cond = xsdbool( lv_p2 CS 'already captures' )
+        what = 'CDC provision of a live target is refused' detail = lv_p2 ).
+    " On purpose: new triggers and a new log, and the cycle below reads them.
+    lv_p2 = zcl_erpl_rev_cdc=>provision(
+      iv_target = 'cdc_wm' iv_source = 'ZDELTA_WM' iv_keys = 'CLIENT,ID' iv_mode = 'DELETE_ONLY'
+      iv_replace = abap_true ).
+    ok( cond = xsdbool( lv_p2 IS INITIAL ) what = 'CDC provision replaces a live target' detail = lv_p2 ).
 
     " Physically delete two rows -> the AFTER DELETE trigger logs them.
     zcl_erpl_rev_deltadrv=>delete_wm( '0000000003' ).
@@ -168,7 +179,8 @@ CLASS zcl_erpl_rev_cdctest IMPLEMENTATION.
     zcl_erpl_rev_deltadrv=>seed_wm( 10 ).
     zcl_erpl_rev_util=>replicate( iv_tab = 'ZDELTA_WM' iv_target = 'cdc_iud' ).
     DATA(lv_pe) = zcl_erpl_rev_cdc=>provision(
-      iv_target = 'cdc_iud' iv_source = 'ZDELTA_WM' iv_keys = 'CLIENT,ID' iv_mode = 'FULL_IUD' ).
+      iv_target = 'cdc_iud' iv_source = 'ZDELTA_WM' iv_keys = 'CLIENT,ID' iv_mode = 'FULL_IUD'
+      iv_replace = abap_true ).
     ok( cond = xsdbool( lv_pe IS INITIAL ) what = 'CDC(iud) provision ok' detail = lv_pe ).
     DATA(lv_n0) = cnt( |SELECT count(*) AS c FROM cdc_iud| ).
 
@@ -266,7 +278,8 @@ CLASS zcl_erpl_rev_cdctest IMPLEMENTATION.
 
     DATA(lv_pe) = zcl_erpl_rev_cdc=>provision(
       iv_target = 'sflight_keys' iv_source = 'SFLIGHT'
-      iv_keys = 'MANDT,CARRID,CONNID,FLDATE' iv_mode = 'KEYS_IUD' ).
+      iv_keys = 'MANDT,CARRID,CONNID,FLDATE' iv_mode = 'KEYS_IUD'
+      iv_replace = abap_true ).
     ok( cond = xsdbool( lv_pe IS INITIAL ) what = 'CDC(keys) provision ok' detail = lv_pe ).
     IF lv_pe IS NOT INITIAL.
       zcl_erpl_rev_deltadrv=>sflight_purge_demo( ).
@@ -378,7 +391,8 @@ CLASS zcl_erpl_rev_cdctest IMPLEMENTATION.
 
     DATA(lv_pe) = zcl_erpl_rev_cdc=>provision(
       iv_target = 'sflight_cdc' iv_source = 'SFLIGHT'
-      iv_keys = 'MANDT,CARRID,CONNID,FLDATE' iv_mode = 'DELETE_ONLY' ).
+      iv_keys = 'MANDT,CARRID,CONNID,FLDATE' iv_mode = 'DELETE_ONLY'
+      iv_replace = abap_true ).
     ok( cond = xsdbool( lv_pe IS INITIAL ) what = 'CDC(sflight) provision ok' detail = lv_pe ).
 
     " physically delete the demo flight -> the AFTER DELETE trigger logs it.

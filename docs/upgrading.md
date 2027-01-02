@@ -79,6 +79,32 @@ Upgrade the ABAP objects too (`erpl-rev setup`). They keep the text of a CDS vie
 that is read and refuse triggers on a view. The control database gets a new table,
 `_erpl_rev_source_def` (version 12).
 
+## A read with far fewer rows is refused too
+
+Before, only a read without any row was refused, and only by `SNAPSHOT`, `APE_FULL`
+and the full reload `F`. A user who may see only some rows of a source gets those
+rows and no error, and the run removed the others from the target. `replicate` and
+`mass run` replaced their target with whatever they read.
+
+Now all of them keep the target when the read gives no rows, or less than half of
+the rows in a target of 100 rows or more
+([the rule](delta.md#load-types)).
+
+- **If a target of yours may really shrink that much**, register it with
+  `--allow-empty-reload`. Targets that have the option keep working as before.
+- **If you load smaller and smaller samples into one table** with `replicate`, add
+  `--allow-empty-reload`, or tick **Target may shrink** in the report. With a filter
+  or a row limit only an empty read is refused.
+- `SNAPSHOT`, `APE_FULL` and `F` change with the server. `replicate` and `mass run`
+  need the new ABAP objects as well (`erpl-rev setup`).
+
+## `replicate --parallel` loads in parallel
+
+`--parallel`, `--jobs` and `--part-col` had no effect when the command ran through the
+driver class, which is the normal way: the load ran in one job. Now they work, so such a
+command needs free background work processes in SAP. With `--no-truncate` or
+`--maxrows` they are refused. Upgrade the ABAP objects as well.
+
 ## Several servers at one SAP system
 
 Nothing to do for a single server: names, jobs and triggers stay as they are.
@@ -89,7 +115,9 @@ upgrade each server. There is nothing to migrate. `setup` writes the objects tha
 differ or are missing. It regenerates the function modules if some are missing,
 if no server answers and no other one is there, or if `ZCL_ERPL_REV_MKFM`
 changed and no other server is there. With another server there it tells you to
-run that class yourself. It changes an existing `ERPL_REV` destination only with
+run that class yourself. Saved report variants keep working: in a variant saved
+before, the new field **Destination** means `ERPL_REV` and **Target may shrink** is
+off. `setup` changes an existing `ERPL_REV` destination only with
 `--program-id` or `--gwserv`. `setup --destination` never writes over the shared
 objects. Releases before 2026.12.27 did not upgrade a working system at all.
 A second server is added with
@@ -234,6 +262,12 @@ Re-measure on your own hardware before quoting a number.
   re-provisioned.** Changing a target's mode re-creates its triggers, so it is
   something you ask for, not something an upgrade does to you.
 - The default for a *new* provision is still `DELETE_ONLY`.
+- **`cdc provision` no longer starts over by itself.** On a target that captures
+  already it used to drop the triggers and the log, with the changes not fetched yet.
+  It is now refused; `--replace` does it, and the target needs a new load afterwards.
+  If a script of yours provisions before each start, take that step out of it. The
+  refusal comes from the server, so it applies as soon as you upgrade the binary;
+  `--replace` needs the new ABAP objects.
 
 See [`cdc.md`](cdc.md).
 

@@ -26,8 +26,8 @@ set(ERPL_ABAP_ASSETS
     "zif_erpl_rev_progress.intf.abap|ZIF_ERPL_REV_PROGRESS|INTF/OI|INTF|replicate progress callback"
     "zcl_erpl_rev_typemap.abap|ZCL_ERPL_REV_TYPEMAP|CLAS/OC||DDIC<->DuckDB type map"
     "zcl_erpl_rev_util.abap|ZCL_ERPL_REV_UTIL|CLAS/OC||query/describe/replicate"
-    "zcl_erpl_rev_delta.abap|ZCL_ERPL_REV_DELTA|CLAS/OC||delta engine"
     "zcl_erpl_rev_cdc.abap|ZCL_ERPL_REV_CDC|CLAS/OC||trigger-CDC executor"
+    "zcl_erpl_rev_delta.abap|ZCL_ERPL_REV_DELTA|CLAS/OC||delta engine"
     "zcl_erpl_rev_mkfm.abap|ZCL_ERPL_REV_MKFM|CLAS/OC||create the Z_DUCKDB_* RFC FMs"
     "zcl_erpl_rev_setup.abap|ZCL_ERPL_REV_SETUP|CLAS/OC||create the registered destination"
     "zcl_erpl_rev_diag.abap|ZCL_ERPL_REV_DIAG|CLAS/OC||round-trip probe (STFC_CONNECTION)"
@@ -63,6 +63,8 @@ function(erpl_generate_abap_assets OUT_VAR)
                 "cmake/embed_abap.cmake is out of step with abap/ -- fix one or the other; "
                 "shipping a binary whose setup silently omits an object is worse than not building.")
         endif()
+        # A changed source has to reach the program without a fresh configure.
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_path}")
         file(READ "${_path}" _text)
         if(_text MATCHES "\\)ERPLABAP\"")
             message(FATAL_ERROR

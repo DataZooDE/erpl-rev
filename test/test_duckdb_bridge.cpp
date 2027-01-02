@@ -1533,3 +1533,58 @@ TEST_CASE("Quoted names leave a target made with unquoted names as it was",
     CHECK(db.Query("SELECT count(*) AS c FROM old_v WHERE v IN ('d','e')").rows[0] ==
           R"({"c":2})");
 }
+
+TEST_CASE("SnapshotMerge: a read with far fewer rows does not remove the rest",
+          "[bridge][snapshot][edge]") {
+    // A user with the right for some rows only gets those, and no error. That
+    // reads like a source that lost the others.
+    DuckDbBridge db;
+    const bool allowed = GENERATE(false, true);
+    db.Execute("CREATE TABLE es AS SELECT range::INTEGER AS id, 'a' AS v FROM range(200)");
+    db.Execute("INSERT INTO _erpl_rev_delta_state (target, method, source_from, keys, "
+               "allow_empty_reload) VALUES ('es','SNAPSHOT','SRC','id'," +
+               std::string(allowed ? "true" : "false") + ")");
+    auto stage = [&](int rows) {
+        db.Execute("CREATE OR REPLACE TABLE es__snap AS SELECT range::INTEGER AS id, 'b' AS v "
+                   "FROM range(" + std::to_string(rows) + ")");
+    };
+    stage(99);
+    if (allowed) {
+        CHECK(db.SnapshotMerge("es", "es__snap", {"id"}).del == 101);
+        return;
+    }
+    REQUIRE_THROWS_WITH(db.SnapshotMerge("es", "es__snap", {"id"}),
+                        Catch::Matchers::ContainsSubstring("only 99 rows") &&
+                            Catch::Matchers::ContainsSubstring("es holds 200") &&
+                            Catch::Matchers::ContainsSubstring("--allow-empty-reload"));
+    CHECK(db.Query("SELECT count(*) AS n FROM es WHERE v='a'").rows.at(0) == "{\"n\":200}");
+    // Half of the rows is still taken for a real change.
+    stage(100);
+    CHECK(db.SnapshotMerge("es", "es__snap", {"id"}).del == 100);
+}
+
+TEST_CASE("SnapshotMerge: other rows in the same number are no loss", "[bridge][snapshot][edge]") {
+    // A table that is worked off and filled again keeps its size, not its keys.
+    DuckDbBridge db;
+    db.Execute("CREATE TABLE es AS SELECT range::INTEGER AS id FROM range(200)");
+    db.Execute("CREATE TABLE es__snap AS SELECT (range + 1000)::INTEGER AS id FROM range(200)");
+    const auto r = db.SnapshotMerge("es", "es__snap", {"id"});
+    CHECK(r.ins == 200);
+    CHECK(r.del == 200);
+}
+
+TEST_CASE("Ingest: rows for a delta cycle keep the lease of their own run", "[bridge][edge]") {
+    // A first load of a WATERMARK target may read for longer than the lease lasts.
+    DuckDbBridge db;
+    db.Execute("INSERT INTO _erpl_rev_delta_state (target, method, source_from, keys, status, "
+               "lease_ts, active_run_id) VALUES "
+               "('Mine','WATERMARK','SRC','id','RUNNING', now() - INTERVAL 500 SECOND, 41), "
+               "('taken','WATERMARK','SRC','id','RUNNING', now() - INTERVAL 500 SECOND, 43)");
+    // Run 42 lost `taken` to run 43 and must not hold the lease for it.
+    for (const char *t : {"Mine__stg_41", "taken__stg_42", "x__stg_", "x__stg_abc"})
+        db.Ingest(t, "[{\"id\":1}]", IngestMode::Insert, {}, "", "",
+                  std::string("CREATE TABLE ") + t + "(id INTEGER)");
+    CHECK(db.Query("SELECT target FROM _erpl_rev_delta_state "
+                   "WHERE lease_ts > now() - INTERVAL 60 SECOND").rows ==
+          std::vector<std::string>{"{\"target\":\"Mine\"}"});
+}

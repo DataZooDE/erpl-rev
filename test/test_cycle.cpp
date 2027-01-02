@@ -10,12 +10,14 @@
 // watermark, and its orphaned stage free to discard.
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <duckdb.hpp>
 
 #include <string>
 
 #include "control_schema.hpp"
+#include "abap_assets.hpp"
 #include "cycle.hpp"
 
 using namespace erpl_rev;
@@ -832,7 +834,7 @@ TEST_CASE("cycle: a reload that staged nothing refuses rather than emptying the 
     Exec(con, "CREATE TABLE " + b.stage_table + "(id INTEGER, v VARCHAR, changed_at VARCHAR)");
 
     CHECK_THROWS_WITH(cycle::Commit(con, "zdelta_wm", b.run_id, {0}),
-                      Catch::Matchers::ContainsSubstring("staged no rows"));
+                      Catch::Matchers::ContainsSubstring("gave no rows"));
     CHECK(Scalar(con, "SELECT count(*) FROM zdelta_wm") == "2");
     // Refused, not silently skipped, and the reason is recorded rather than
     // just the generic failure the catch would write for any error.
@@ -1380,4 +1382,57 @@ TEST_CASE("cycle: change and time columns with a slash give the commit time",
         CHECK(Scalar(con, "SELECT CAST(epoch(_commit_ts) AS BIGINT) FROM " +
                           cycle::ChangeLogName("aw")) == c.epoch);
     }
+}
+
+TEST_CASE("cycle: a reload with far fewer rows than the target is refused", "[cycle]") {
+    // A right for some rows only reads like a source that lost the others.
+    duckdb::DuckDB db(nullptr);
+    duckdb::Connection con(db);
+    Setup(con);
+    Exec(con, "INSERT INTO zdelta_wm (id) SELECT range + 1000 FROM range(198)");
+    const bool allowed = GENERATE(false, true);
+    if (allowed) Exec(con, "UPDATE _erpl_rev_delta_state SET allow_empty_reload=true");
+
+    const auto b = cycle::Begin(con, "zdelta_wm", LoadType::Full, kReadStart);
+    Exec(con, "CREATE TABLE " + b.stage_table + " AS SELECT range::INTEGER AS id, 'x' AS v, "
+              "'20260101000000' AS changed_at FROM range(20)");
+    if (allowed) {
+        cycle::Commit(con, "zdelta_wm", b.run_id, {20});
+        CHECK(Scalar(con, "SELECT count(*) FROM zdelta_wm") == "20");
+        return;
+    }
+    CHECK_THROWS_WITH(cycle::Commit(con, "zdelta_wm", b.run_id, {20}),
+                      Catch::Matchers::ContainsSubstring("only 20 rows") &&
+                          Catch::Matchers::ContainsSubstring("--allow-empty-reload"));
+    CHECK(Scalar(con, "SELECT count(*) FROM zdelta_wm") == "200");
+    CHECK(Scalar(con, "SELECT status FROM _erpl_rev_delta_state") == "ERROR");
+}
+
+TEST_CASE("cycle: one failed run is one failure", "[cycle]") {
+    // The server counts a commit that failed, and the ABAP side releases the same run
+    // afterwards. What release( ) adds is taken from the delivered source and run here.
+    std::string added;
+    for (const auto &a : erpl_rev::abap::ProductionAssets()) {
+        if (a.name != "ZCL_ERPL_REV_DELTA") continue;
+        const std::string text(a.text);
+        const auto at = text.find("METHOD release.");
+        REQUIRE(at != std::string::npos);
+        const auto from = text.find("|, fail_count = ", at) + 3;
+        added = text.substr(from, text.find("|", from) - from);
+    }
+    duckdb::DuckDB db(nullptr);
+    duckdb::Connection con(db);
+    Setup(con);
+    auto release = [&] { Exec(con, "UPDATE _erpl_rev_delta_state SET status='ERROR', " + added); };
+    auto fails = [&] { return Scalar(con, "SELECT fail_count FROM _erpl_rev_delta_state"); };
+
+    const auto b = cycle::Begin(con, "zdelta_wm", LoadType::Full, kReadStart);
+    Exec(con, "CREATE TABLE " + b.stage_table + "(id INTEGER, v VARCHAR, changed_at VARCHAR)");
+    CHECK_THROWS(cycle::Commit(con, "zdelta_wm", b.run_id, {0}));
+    release();
+    CHECK(fails() == "1");
+    // A run that failed in SAP is counted here only.
+    Exec(con, "UPDATE _erpl_rev_delta_state SET status='RUNNING'");
+    release();
+    CHECK(fails() == "2");
 }

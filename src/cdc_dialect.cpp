@@ -232,6 +232,20 @@ std::string ForeignTriggers(const std::string &destination, const std::string &t
            "this server: erpl-rev cdc provision --target " + target + " --mode " + m +
            " --destination " + destination;
 }
+
+std::string AlreadyCapturing(const std::string &destination, const std::string &target,
+                             const std::string &source, const std::string &log_table,
+                             const std::string &status) {
+    if (status.empty() || status == "PROVISIONED" || status == "DISABLED") return {};
+    // Objects of another server: this one sets up its own beside them.
+    if (!BelongsTo(destination, log_table)) return {};
+    const std::string to = destination == "ERPL_REV" ? "" : " --destination " + destination;
+    return "'" + target + "' already captures changes of " + source + " (status " + status +
+           "). Provisioning it again would drop its triggers and its log, with every change that "
+           "was not fetched yet. To bring back missing objects: erpl-rev cdc repair --target " +
+           target + to + ". To start over, or to change the mode: add --replace to cdc provision "
+           "and then load the target again with erpl-rev replicate.";
+}
 }  // namespace cdc
 
 std::string AnyDbDialect::ProbeTablesSql(const std::string &) const {

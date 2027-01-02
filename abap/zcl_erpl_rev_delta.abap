@@ -772,7 +772,7 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     " Greedy to the LAST ']', because a generated DDL string can contain one.
     " A lazy match stops inside the payload and truncates the array.
     DATA(lv_pat) = `"` && iv_key && `"\s*:\s*(\[.*\])`.
-    FIND PCRE lv_pat IN iv_json SUBMATCHES rv.
+    FIND REGEX lv_pat IN iv_json SUBMATCHES rv.
     IF sy-subrc <> 0. rv = `[]`. ENDIF.
   ENDMETHOD.
 
@@ -836,6 +836,9 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     " planner's backoff tests were passing against behaviour no runtime path
     " could reach.
     "
+    " Only once for a run: when the server refused the commit, it has written
+    " ERROR and counted already. A run starts as RUNNING.
+    "
     " active_run_id is cleared here too: an errored cycle no longer owns the
     " target, and leaving the token set would block every later claim.
     " fail_count is zeroed only by SUCCESS. It used to be zeroed by every
@@ -844,7 +847,7 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     " accumulated, and went straight back to full cadence.
     DATA(lv_fail) = COND string(
       WHEN iv_status = 'ERROR'
-      THEN |, fail_count = coalesce(fail_count,0) + 1, active_run_id = NULL|
+      THEN |, fail_count = coalesce(fail_count,0) + CASE WHEN status='ERROR' THEN 0 ELSE 1 END, active_run_id = NULL|
       WHEN iv_error IS NOT INITIAL
       THEN |, active_run_id = NULL|
       ELSE |, fail_count = 0, active_run_id = NULL| ).
@@ -925,6 +928,18 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
       WHEN 'INSERT_ONLY'. rs = run_insert_only( ls_state ).
       WHEN 'CHANGEDOC'.   rs = run_changedoc( ls_state ).
       WHEN 'SNAPSHOT'.    rs = run_snapshot( ls_state ).
+      WHEN 'CDC'.
+        " Triggers: the server writes state and statistics of a good cycle.
+        DATA(ls_cdc) = zcl_erpl_rev_cdc=>run( CONV string( iv_target ) ).
+        rs-error = ls_cdc-error.
+        rs-ins   = ls_cdc-ins.
+        rs-upd   = ls_cdc-upd.
+        rs-del   = ls_cdc-del.
+        rs-rows  = ls_cdc-ins + ls_cdc-upd + ls_cdc-del.
+        IF rs-error IS INITIAL.
+          rs-server_committed = abap_true.
+          release( iv_target = iv_target iv_status = 'IDLE' ).
+        ENDIF.
       WHEN 'APE_FULL'.    rs = run_ape_full( ls_state ).
       WHEN 'APE_DELTA'.   rs = run_ape_delta( ls_state ).
       WHEN OTHERS.        rs-error = |unknown delta method { ls_state-method }|.
@@ -1086,6 +1101,7 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
         iv_truncate = abap_true
         iv_where    = lv_where
         iv_record   = abap_false      " the cycle is recorded by run() as one DELTA row
+        iv_allow_empty = abap_true    " a stage; the commit compares it with the target
         " No primary key on the stage. Building one is right for a full load,
         " whose target keeps the index for the rest of its life; a delta stage is
         " created, read exactly once by the merge, and dropped. Measured by
@@ -1289,6 +1305,7 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
             iv_target   = lv_stg
             iv_part_col = lv_pcol
             iv_jobs     = ls_par-jobs
+            iv_allow_empty = abap_true    " a stage; the merge compares it with the target
             iv_record   = abap_false ).   " staging reload; the cycle is one DELTA row
     ENDIF.
     " Serial reload when not parallel, or as a safe fallback if the parallel reload
@@ -1298,6 +1315,7 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
             iv_tab      = is_state-source_from
             iv_target   = lv_stg
             iv_truncate = abap_true
+            iv_allow_empty = abap_true
             iv_record   = abap_false ).
     ENDIF.
     IF r-error IS NOT INITIAL. rs-error = r-error. RETURN. ENDIF.
@@ -1324,7 +1342,7 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
   METHOD scalar.
     DATA(ls) = zcl_erpl_rev_util=>query( iv_sql ).
     IF ls-error IS NOT INITIAL. RETURN. ENDIF.
-    FIND PCRE ':\s*(-?[0-9]+)' IN ls-rows SUBMATCHES DATA(lv).
+    FIND REGEX ':\s*(-?[0-9]+)' IN ls-rows SUBMATCHES DATA(lv).
     IF sy-subrc = 0. rv = CONV i( lv ). ENDIF.
   ENDMETHOD.
 
@@ -1469,6 +1487,9 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     ENDWHILE.
     " Cleanup is best-effort and never fails the cycle (HLD FR-4).
     ape_stop( lv_uuid ).
+    " Also after an error. The subscription is for this scan only, and its
+    " triggers in SAP would go on logging for nobody.
+    ape_erase_for_graph( lv_uuid ).
     IF rs-error IS NOT INITIAL. RETURN. ENDIF.
     IF lv_done = abap_false.
       " No merge ran (the server only merges on lastBatch), so the target is
@@ -1477,7 +1498,6 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
                  |target untouched)|.
       RETURN.
     ENDIF.
-    ape_erase_for_graph( lv_uuid ).
     rs-rows = lv_rows.
     GET TIME STAMP FIELD DATA(lv_ts).
     rs-wm = condense( |{ lv_ts }| ).
@@ -1971,16 +1991,23 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD due.
-    " Due = cadence elapsed since last_run_ts (or never run) and lease free.
+    " Due = cadence elapsed since last_run_ts (or never run) and lease free, and
+    " neither blocked, parked nor in the pause after a failure.
     " micro:<sec> -> <sec>; hourly -> 3600; nightly -> 86400; manual -> never.
     DATA(ls) = zcl_erpl_rev_util=>query(
       |SELECT target, cadence, status, | &&
       |coalesce(epoch(now()) - epoch(last_run_ts), 9.0e18) AS age, | &&
-      |coalesce(epoch(now()) - epoch(lease_ts), 9.0e18) AS lease_age | &&
-      |FROM _erpl_rev_delta_state WHERE cadence <> 'manual'| ).
+      |coalesce(epoch(now()) - epoch(lease_ts), 9.0e18) AS lease_age, | &&
+      |coalesce(fail_count,0) AS fail_count | &&
+      |FROM _erpl_rev_delta_state WHERE cadence <> 'manual' | &&
+      |AND coalesce(status,'') <> 'BLOCKED' | &&
+      |AND (parked_until IS NULL OR parked_until <= now()) | &&
+      " Triggers that are not set up, or broken: cdc status says which.
+      |AND (method <> 'CDC' OR target IN (SELECT target FROM _erpl_rev_cdc | &&
+      |WHERE status IN ('SEEDED','ACTIVE')))| ).
     IF ls-error IS NOT INITIAL OR ls-row_count = 0. RETURN. ENDIF.
     TYPES: BEGIN OF ty_d, target TYPE string, cadence TYPE string, status TYPE string,
-                          age TYPE f, lease_age TYPE f, END OF ty_d.
+                          age TYPE f, lease_age TYPE f, fail_count TYPE i, END OF ty_d.
     DATA lt TYPE STANDARD TABLE OF ty_d WITH EMPTY KEY.
     /ui2/cl_json=>deserialize( EXPORTING json = ls-rows CHANGING data = lt ).
     LOOP AT lt INTO DATA(ls_d).
@@ -1990,6 +2017,13 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
                              WHEN ls_d-cadence = 'nightly' THEN 86400
                              ELSE 86400 ).
       DATA(lv_busy) = xsdbool( ls_d-status = 'RUNNING' AND ls_d-lease_age < c_lease_ttl ).
+      " The pause of a failing target, as the daemon's planner has it: it doubles
+      " with each failure, up to an hour or one interval, from the last attempt.
+      IF ls_d-fail_count > 0 AND ls_d-status <> 'RUNNING'.
+        DATA(lv_pause) = lv_int * ipow( base = 2 exp = nmin( val1 = ls_d-fail_count val2 = 6 ) ).
+        IF lv_pause > 3600. lv_pause = COND f( WHEN lv_int > 3600 THEN lv_int ELSE 3600 ). ENDIF.
+        IF ls_d-lease_age < lv_pause. CONTINUE. ENDIF.
+      ENDIF.
       IF lv_busy = abap_false AND ls_d-age >= lv_int.
         APPEND ls_d-target TO rt.
       ENDIF.
@@ -2187,10 +2221,10 @@ CLASS zcl_erpl_rev_delta IMPLEMENTATION.
     " Quoted string first, then a bare number: the server writes run_id and the
     " counts unquoted, and everything else quoted.
     DATA(lv_p1) = `"` && iv_key && `"\s*:\s*"([^"]*)"`.
-    FIND PCRE lv_p1 IN iv_json SUBMATCHES rv.
+    FIND REGEX lv_p1 IN iv_json SUBMATCHES rv.
     IF sy-subrc = 0. RETURN. ENDIF.
     DATA(lv_p2) = `"` && iv_key && `"\s*:\s*(-?[0-9.]+)`.
-    FIND PCRE lv_p2 IN iv_json SUBMATCHES rv.
+    FIND REGEX lv_p2 IN iv_json SUBMATCHES rv.
     IF sy-subrc <> 0. CLEAR rv. ENDIF.
   ENDMETHOD.
 

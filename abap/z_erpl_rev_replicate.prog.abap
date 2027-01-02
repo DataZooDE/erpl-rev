@@ -113,6 +113,10 @@ SELECTION-SCREEN BEGIN OF BLOCK tgt WITH FRAME TITLE t_tgt.
     PARAMETERS p_trunc AS CHECKBOX DEFAULT 'X' MODIF ID mod.
   SELECTION-SCREEN END OF LINE.
   SELECTION-SCREEN BEGIN OF LINE.
+    SELECTION-SCREEN COMMENT 1(24) c_shrnk FOR FIELD p_shrnk.
+    PARAMETERS p_shrnk AS CHECKBOX.
+  SELECTION-SCREEN END OF LINE.
+  SELECTION-SCREEN BEGIN OF LINE.
     SELECTION-SCREEN COMMENT 1(24) c_ver FOR FIELD p_verify.
     PARAMETERS p_verify AS CHECKBOX DEFAULT 'X'.
   SELECTION-SCREEN END OF LINE.
@@ -250,6 +254,7 @@ INITIALIZATION.
   c_max    = 'Max rows (0 = all)'.
   c_batch  = 'Package size (rows)'.
   c_trunc  = 'Full-load replace'.
+  c_shrnk  = 'Target may shrink'.
   c_ver    = 'Verify row counts'.
   c_full   = 'Show full column mapping'.
   t_par    = 'Parallel load (large tables)'.
@@ -534,11 +539,17 @@ START-OF-SELECTION.
     DATA(ls_bw) = zcl_erpl_rev_util=>replicate_native(
                     iv_from = lv_native iv_target = lv_local
                     iv_init = CONV string( p_init ) iv_maxrows = p_maxrow
+                    iv_allow_empty = xsdbool( p_shrnk = abap_true OR lv_kind <> 'D' )
                     iv_batch = p_batch ii_progress = lo_progb ).
     IF ls_bw-error IS NOT INITIAL.
       WRITE: / |  NATIVE ERROR: { ls_bw-error }|. ULINE. RETURN.
     ENDIF.
     IF lv_kind <> 'D'.
+      PERFORM may_replace USING lv_kind lv_dest lv_part ls_bw-rows_affected lv_local
+                          CHANGING ls_bw-error.
+      IF ls_bw-error IS NOT INITIAL.
+        WRITE: / |  NATIVE ERROR: { ls_bw-error }|. ULINE. RETURN.
+      ENDIF.
       DATA(lv_bkind) = COND string( WHEN lv_kind = 'P' THEN 'PARQUET' ELSE 'TABLE' ).
       DATA(ls_bpub) = zcl_erpl_rev_util=>publish(
         iv_source = lv_local iv_kind = lv_bkind iv_dest = lv_dest
@@ -691,6 +702,7 @@ START-OF-SELECTION.
                iv_init     = CONV string( p_init )
                iv_batch    = p_batch
                iv_params   = lv_cparm
+               iv_allow_empty = xsdbool( p_shrnk = abap_true OR lv_kind <> 'D' )
                ii_progress = lo_prog ).
   ELSE.
     ls_rep = zcl_erpl_rev_util=>replicate(
@@ -706,6 +718,7 @@ START-OF-SELECTION.
                iv_total    = lv_total
                iv_params   = lv_cparm
                iv_key_cols = lv_skey
+               iv_allow_empty = xsdbool( p_shrnk = abap_true OR lv_kind <> 'D' )
                ii_progress = lo_prog ).
   ENDIF.
   IF ls_rep-error IS NOT INITIAL.
@@ -715,6 +728,12 @@ START-OF-SELECTION.
 
   " ---- publish to the external target, then drop the local holding table ----
   IF lv_kind <> 'D'.
+    PERFORM may_replace USING lv_kind lv_dest lv_part ls_rep-rows_affected lv_local
+                        CHANGING ls_rep-error.
+    IF ls_rep-error IS NOT INITIAL.
+      WRITE: / |  REPLICATE ERROR: { ls_rep-error }|.
+      ULINE. RETURN.
+    ENDIF.
     DATA(lv_kindname) = COND string( WHEN lv_kind = 'P' THEN 'PARQUET' ELSE 'TABLE' ).
     lo_prog->zif_erpl_rev_progress~note( iv_text = |publishing { ls_rep-rows_affected } rows to { lv_dest }...| ).
     DATA(ls_pub) = zcl_erpl_rev_util=>publish(
@@ -828,6 +847,28 @@ START-OF-SELECTION.
     ENDIF.
   ENDIF.
   ULINE.
+
+*&---------------------------------------------------------------------*
+*&      Form  may_replace — the rows wait in a local table; may they replace
+*&      what the file or the attached table holds? If not, drop that table.
+*&---------------------------------------------------------------------*
+FORM may_replace USING iv_kind  TYPE csequence
+                       iv_dest  TYPE csequence
+                       iv_part  TYPE csequence
+                       iv_rows  TYPE i
+                       iv_local TYPE csequence
+                 CHANGING cv_error TYPE string.
+  " Files of a partitioned set that are not written again stay.
+  IF p_shrnk = abap_true OR ( iv_kind = 'P' AND iv_part IS NOT INITIAL ). RETURN. ENDIF.
+  cv_error = zcl_erpl_rev_util=>check_reload(
+    iv_target   = COND string( WHEN iv_kind = 'P' THEN |read_parquet('{ iv_dest }')|
+                               ELSE CONV string( iv_dest ) )
+    iv_rows     = iv_rows
+    iv_filtered = xsdbool( p_where IS NOT INITIAL OR p_cparm IS NOT INITIAL OR p_maxrow > 0 ) ).
+  IF cv_error IS NOT INITIAL.
+    zcl_erpl_rev_util=>query( |DROP TABLE IF EXISTS { iv_local }| ).
+  ENDIF.
+ENDFORM.
 
 *&---------------------------------------------------------------------*
 *&      Form  help — F1 explanation popup for a Delta-tab field

@@ -199,20 +199,77 @@ CLASS zcl_erpl_rev_clidrv IMPLEMENTATION.
     TRY.
     CASE iv_verb.
       WHEN 'replicate'.
-        DATA(ls_r) = zcl_erpl_rev_util=>replicate(
-          iv_tab      = jstr( iv_json = iv_params iv_key = 'table' )
-          iv_target   = jstr( iv_json = iv_params iv_key = 'target' )
-          iv_columns  = jstr( iv_json = iv_params iv_key = 'columns' )
-          iv_where    = jstr( iv_json = iv_params iv_key = 'where' )
-          iv_params   = jstr( iv_json = iv_params iv_key = 'cds_params' )
-          iv_init     = jstr( iv_json = iv_params iv_key = 'init' )
-          iv_mode     = COND string( WHEN jstr( iv_json = iv_params iv_key = 'mode' ) IS INITIAL
-                                     THEN 'UPSERT' ELSE jstr( iv_json = iv_params iv_key = 'mode' ) )
-          iv_batch    = COND i( WHEN jint( iv_json = iv_params iv_key = 'batch' ) > 0
-                                THEN jint( iv_json = iv_params iv_key = 'batch' ) ELSE 50000 )
-          iv_maxrows  = jint( iv_json = iv_params iv_key = 'maxrows' )
-          iv_truncate = COND abap_bool( WHEN jstr( iv_json = iv_params iv_key = 'truncate' ) = 'false'
-                                        THEN abap_false ELSE abap_true ) ).
+        DATA ls_r TYPE zcl_erpl_rev_util=>ty_repl.
+        DATA lv_rj TYPE i.        " parallel jobs; 1 = serial
+        lv_rj = 1.
+        IF jstr( iv_json = iv_params iv_key = 'parallel' ) = 'true'.
+          DATA(lv_rt) = jstr( iv_json = iv_params iv_key = 'table' ).
+          DATA(lv_rw) = jstr( iv_json = iv_params iv_key = 'where' ).
+          DATA(lv_rp) = jstr( iv_json = iv_params iv_key = 'cds_params' ).
+          DATA(lv_rc) = jstr( iv_json = iv_params iv_key = 'part_col' ).
+          ev_error = zcl_erpl_rev_util=>check_source( iv_tab = lv_rt iv_params = lv_rp
+                                                      iv_where = lv_rw ).
+          IF ev_error IS NOT INITIAL. RETURN. ENDIF.
+          IF lv_rc IS INITIAL.
+            DATA(ls_rd) = zcl_erpl_rev_util=>describe_table(
+              iv_tab = lv_rt iv_target = jstr( iv_json = iv_params iv_key = 'target' )
+              iv_columns = `` ).
+            lv_rc = zcl_erpl_rev_util=>pick_partition_col( ls_rd-fields ).
+          ENDIF.
+          IF lv_rc IS INITIAL.
+            ev_error = |{ lv_rt } has no column of digits to cut it on; name one with | &&
+                       |--part-col, or load it without --parallel|.
+            RETURN.
+          ENDIF.
+          lv_rj = jint( iv_json = iv_params iv_key = 'jobs' ).
+          IF lv_rj <= 0.
+            DATA(lv_rf) = zcl_erpl_rev_util=>source_from( iv_tab = lv_rt iv_params = lv_rp ).
+            DATA lt_rw TYPE string_table.
+            DATA lv_rn TYPE i.
+            IF lv_rw IS NOT INITIAL. APPEND lv_rw TO lt_rw. ENDIF.
+            TRY.
+                SELECT COUNT(*) FROM (lv_rf) WHERE (lt_rw) INTO @lv_rn.
+              CATCH cx_root INTO DATA(lx_rn).
+                ev_error = |{ lv_rt } could not be counted: { lx_rn->get_text( ) }|.
+                RETURN.
+            ENDTRY.
+            " A small table is faster without jobs: then 1.
+            lv_rj = zcl_erpl_rev_util=>recommend_jobs(
+              iv_rows = lv_rn iv_cap = zcl_erpl_rev_util=>max_batch_jobs( ) ).
+          ENDIF.
+        ENDIF.
+        IF lv_rj > 1.
+          ls_r = zcl_erpl_rev_util=>replicate_parallel(
+            iv_tab      = lv_rt
+            iv_target   = jstr( iv_json = iv_params iv_key = 'target' )
+            iv_part_col = lv_rc
+            iv_jobs     = lv_rj
+            iv_columns  = jstr( iv_json = iv_params iv_key = 'columns' )
+            iv_where    = lv_rw
+            iv_init     = jstr( iv_json = iv_params iv_key = 'init' )
+            iv_batch    = COND i( WHEN jint( iv_json = iv_params iv_key = 'batch' ) > 0
+                                  THEN jint( iv_json = iv_params iv_key = 'batch' ) ELSE 50000 )
+            iv_params   = lv_rp
+            iv_allow_empty = xsdbool(
+              jstr( iv_json = iv_params iv_key = 'allow_empty_reload' ) = 'true' ) ).
+        ELSE.
+          ls_r = zcl_erpl_rev_util=>replicate(
+            iv_tab      = jstr( iv_json = iv_params iv_key = 'table' )
+            iv_target   = jstr( iv_json = iv_params iv_key = 'target' )
+            iv_columns  = jstr( iv_json = iv_params iv_key = 'columns' )
+            iv_where    = jstr( iv_json = iv_params iv_key = 'where' )
+            iv_params   = jstr( iv_json = iv_params iv_key = 'cds_params' )
+            iv_init     = jstr( iv_json = iv_params iv_key = 'init' )
+            iv_mode     = COND string( WHEN jstr( iv_json = iv_params iv_key = 'mode' ) IS INITIAL
+                                       THEN 'UPSERT' ELSE jstr( iv_json = iv_params iv_key = 'mode' ) )
+            iv_batch    = COND i( WHEN jint( iv_json = iv_params iv_key = 'batch' ) > 0
+                                  THEN jint( iv_json = iv_params iv_key = 'batch' ) ELSE 50000 )
+            iv_maxrows  = jint( iv_json = iv_params iv_key = 'maxrows' )
+            iv_allow_empty = xsdbool(
+              jstr( iv_json = iv_params iv_key = 'allow_empty_reload' ) = 'true' )
+            iv_truncate = COND abap_bool( WHEN jstr( iv_json = iv_params iv_key = 'truncate' ) = 'false'
+                                          THEN abap_false ELSE abap_true ) ).
+        ENDIF.
         ev_error  = ls_r-error.
         ev_result = |rows={ ls_r-rows_affected };seconds={ ls_r-seconds }|.
 
@@ -353,15 +410,15 @@ CLASS zcl_erpl_rev_clidrv IMPLEMENTATION.
           "
           " These are FACTS. Every boundary is still decided by the server, so
           " one code path cuts every strategy.
-          DATA: lv_mn TYPE c LENGTH 40, lv_mx TYPE c LENGTH 40.
           DATA lv_tot TYPE i.
+          zcl_erpl_rev_util=>col_bounds(
+            EXPORTING iv_tab = lv_ms iv_col = lv_pc
+            IMPORTING ev_min = DATA(lv_mn) ev_max = DATA(lv_mx) ev_error = ev_error ).
+          IF ev_error IS NOT INITIAL. RETURN. ENDIF.
           TRY.
-              DATA(lv_mmsel) = |MIN( { lv_pc } ), MAX( { lv_pc } )|.
-              SELECT (lv_mmsel) FROM (lv_ms) INTO (@lv_mn, @lv_mx).
-              ENDSELECT.
               SELECT COUNT(*) FROM (lv_ms) INTO @lv_tot.
             CATCH cx_root INTO DATA(lx_h).
-              ev_error = |bounds of { lv_ms }.{ lv_pc } could not be read: | &&
+              ev_error = |{ lv_ms } could not be counted: | &&
                          |{ lx_h->get_text( ) }|.
               RETURN.
           ENDTRY.
@@ -369,8 +426,22 @@ CLASS zcl_erpl_rev_clidrv IMPLEMENTATION.
             ev_error = |{ lv_ms } has no rows to load|.
             RETURN.
           ENDIF.
-          lv_facts = |"range_min":"{ condense( CONV string( lv_mn ) ) }",| &&
-                     |"range_max":"{ condense( CONV string( lv_mx ) ) }",| &&
+          " A number column: no quotes in the portions.
+          DATA(ls_md) = zcl_erpl_rev_util=>describe_table(
+            iv_tab = lv_ms iv_target = lv_mt iv_columns = `` ).
+          READ TABLE ls_md-fields INTO DATA(ls_mf) WITH KEY name = to_upper( lv_pc ).
+          IF sy-subrc = 0 AND zcl_erpl_rev_util=>is_number( ls_mf-datatype ) = abap_true.
+            IF ls_mf-decimals > 0.
+              ev_error = |{ lv_pc } has decimals; choose a whole number for --part-col|.
+              RETURN.
+            ENDIF.
+            lv_facts = `"part_numeric":true,`.
+          ELSEIF ls_mf-datatype = 'DATS'.
+            lv_facts = `"part_date":true,`.
+          ENDIF.
+          lv_facts = lv_facts &&
+                     |"range_min":"{ lv_mn }",| &&
+                     |"range_max":"{ lv_mx }",| &&
                      |"total_rows":{ lv_tot },|.
         ELSE.
           ev_error = |mass run needs --part-col: the portions are cut on it|.
@@ -411,11 +482,28 @@ CLASS zcl_erpl_rev_clidrv IMPLEMENTATION.
               iv_target   = lv_mt
               it_portions = lt_port
               iv_recreate = abap_true
+              iv_allow_empty = xsdbool(
+                jstr( iv_json = iv_params iv_key = 'allow_empty_reload' ) = 'true' )
               iv_columns  = ``
               iv_init     = ``
               iv_batch    = 0
               iv_params   = `` ).
             ev_error = ls_mr-error.
+            " Jobs that ended well are no proof that all rows came. Counted again,
+            " because the source may have moved during the load; fewer than both
+            " counts means that rows are missing.
+            IF ev_error IS INITIAL.
+              DATA(lv_after) = lv_tot.
+              TRY.
+                  SELECT COUNT(*) FROM (lv_ms) INTO @lv_after.
+                CATCH cx_root ##NO_HANDLER.
+              ENDTRY.
+              IF ls_mr-rows_affected < lv_tot AND ls_mr-rows_affected < lv_after.
+                ev_error = |{ lv_mt } is not complete: it has { ls_mr-rows_affected } rows, | &&
+                           |{ lv_ms } had { lv_tot } before the load and has { lv_after } now. | &&
+                           |Run the load again.|.
+              ENDIF.
+            ENDIF.
             IF ev_error IS INITIAL.
               ev_result = |{ lines( lt_port ) } portion(s), { ls_mr-rows_affected } rows|.
             ENDIF.
@@ -453,7 +541,8 @@ CLASS zcl_erpl_rev_clidrv IMPLEMENTATION.
         ELSE.
           ev_error = zcl_erpl_rev_cdc=>provision(
             iv_target = lv_pt iv_source = lv_psrc
-            iv_keys   = lv_pkey iv_mode  = lv_pm ).
+            iv_keys   = lv_pkey iv_mode  = lv_pm
+            iv_replace = xsdbool( jstr( iv_json = iv_params iv_key = 'replace' ) = 'true' ) ).
           IF ev_error IS INITIAL.
             ev_result = |{ lv_pm } triggers provisioned on { lv_psrc } for { lv_pt }|.
           ENDIF.

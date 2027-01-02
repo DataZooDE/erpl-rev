@@ -189,9 +189,12 @@ and columns it returns, however it is loaded
 - **Rights.** The user who runs the load needs the display right for the view, not
   for the table under it. For rights on rows, add an access control (DCL) to the
   view; SAP applies it to every read of the view, for the user who runs the load.
-  Without that right SAP returns **no rows and no error**. A `SNAPSHOT` run then fails and keeps the target. A user with a right
-  for only some rows gets only those, and a `SNAPSHOT` run removes the others from
-  the target. A `replicate` replaces its target with what it got.
+  Without that right SAP returns **no rows and no error**. A `SNAPSHOT` run or a
+  `replicate` then fails and keeps the target. A user with a right
+  for only some rows gets only those. The load is refused when that is less than
+  half of what the target holds ([the rule](delta.md#load-types)). When the hidden
+  part is smaller, the load removes it from the target: give the user of the loads
+  the right for all rows that the target should have.
 - **Keep the table itself closed.** A user who may display the table can still
   replicate it as a whole. Give the user of the loads the right for the view only.
 - **It does not clean up.** Rows loaded from the table before stay on the server

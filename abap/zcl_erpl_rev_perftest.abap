@@ -110,7 +110,8 @@ CLASS zcl_erpl_rev_perftest IMPLEMENTATION.
 
     lv_stage = 'provision'.
     DATA(lv_pe) = zcl_erpl_rev_cdc=>provision(
-      iv_target = c_target iv_source = c_source iv_keys = c_keys iv_mode = iv_mode ).
+      iv_target = c_target iv_source = c_source iv_keys = c_keys iv_mode = iv_mode
+      iv_replace = abap_true ).
     IF lv_pe IS NOT INITIAL.
       rs-error = |provision: { lv_pe }|.
       RETURN.

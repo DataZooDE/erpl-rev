@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -314,5 +315,121 @@ TEST_CASE("program: a refused start does not hide what the periodic job did",
     CHECK(d.run.code == 0);
     CHECK_THAT(d.run.out, ContainsSubstring("rows=7"));
     CHECK_THAT(d.row, ContainsSubstring(R"("status":"DONE")"));
+}
+
+TEST_CASE("program: a load says when its target may shrink", "[program][reload]") {
+    for (const bool allowed : {false, true}) {
+        for (std::vector<std::string> args : std::vector<std::vector<std::string>>{
+                 {"replicate", "--table", "T006"},
+                 {"mass", "run", "--target", "t", "--source", "T006", "--part-col", "MANDT"}}) {
+            Home h;
+            const auto file = h.File("q.duckdb", "ERPL_REV");
+            if (allowed) args.push_back("--allow-empty-reload");
+            args.insert(args.end(), {"--yes", "--queue-only", "--db", file});
+            const Run r = h.Program(args);
+            INFO(r.out);
+            CHECK(r.code == 3);   // queued, not run
+            erpl_rev::DuckDbBridge db(file);
+            const auto row = db.Query("SELECT params FROM _erpl_rev_cli_cmd").rows.at(0);
+            CHECK_THAT(row, ContainsSubstring(std::string("allow_empty_reload\\\":\\\"") +
+                                              (allowed ? "true" : "false")));
+        }
+    }
+}
+
+TEST_CASE("program: cdc provision starts over only when it is said", "[program][cdc]") {
+    for (const bool replace : {false, true}) {
+        Home h;
+        const auto file = h.File("q.duckdb", "ERPL_REV");
+        std::vector<std::string> args = {"cdc", "provision", "--target", "t", "--yes", "--queue-only",
+                                         "--db", file};
+        if (replace) args.push_back("--replace");
+        const Run r = h.Program(args);
+        INFO(r.out);
+        CHECK(r.code == 3);   // queued, not run
+        erpl_rev::DuckDbBridge db(file);
+        CHECK(db.Query("SELECT params::JSON->>'replace' AS r FROM _erpl_rev_cli_cmd").rows.at(0) ==
+              (replace ? R"({"r":"true"})" : R"({"r":"false"})"));
+    }
+}
+
+TEST_CASE("program: replicate hands the parallel options on", "[program][args]") {
+    Home h;
+    const auto file = h.File("q.duckdb", "ERPL_REV");
+    const Run r = h.Program({"replicate", "--table", "T006", "--jobs", "3", "--part-col", "MSEHI",
+                             "--yes", "--queue-only", "--db", file});
+    INFO(r.out);
+    CHECK(r.code == 3);   // queued, not run
+    erpl_rev::DuckDbBridge db(file);
+    const auto row = db.Query("SELECT params::JSON->>'parallel' AS p, params::JSON->>'jobs' AS j, "
+                              "params::JSON->>'part_col' AS c FROM _erpl_rev_cli_cmd").rows.at(0);
+    CHECK(row == R"({"p":"true","j":"3","c":"MSEHI"})");
+}
+
+TEST_CASE("program: replicate refuses parallel options that would do nothing", "[program][args]") {
+    Home h;
+    const auto file = h.File("q.duckdb", "ERPL_REV");
+    for (const std::vector<std::string> &with : std::vector<std::vector<std::string>>{
+             {"--no-truncate"}, {"--maxrows", "10"}}) {
+        std::vector<std::string> args = {"replicate", "--table", "T006", "--parallel", "--yes",
+                                         "--queue-only", "--db", file};
+        args.insert(args.end(), with.begin(), with.end());
+        const Run r = h.Program(args);
+        INFO(r.out);
+        CHECK(r.code == 2);
+        CHECK_THAT(r.out, ContainsSubstring(with[0]) && ContainsSubstring("--parallel"));
+    }
+}
+
+TEST_CASE("program: the commands of docs/cdc.md are taken", "[program][cdc]") {
+    Home h;
+    const auto file = h.File("q.duckdb", "ERPL_REV");
+    // As the page shows them, the part that SAP executes apart.
+    std::ifstream in(std::string(ERPL_REV_SOURCE_DIR) + "/docs/cdc.md");
+    std::string line, all;
+    int seen = 0;
+    while (std::getline(in, line)) {
+        while (!line.empty() && line.back() == '\\') {
+            line.pop_back();
+            std::string more;
+            std::getline(in, more);
+            line += more;
+        }
+        if (line.rfind("erpl-rev sync ", 0) != 0 && line.rfind("erpl-rev cdc ", 0) != 0 &&
+            line.rfind("erpl-rev replicate ", 0) != 0) continue;
+        std::vector<std::string> args;
+        std::istringstream words(line.substr(0, line.find(" #")));
+        for (std::string w; words >> w;) args.push_back(w);
+        args.erase(args.begin());
+        args.insert(args.end(), {"--yes", "--queue-only", "--db", file});
+        const Run r = h.Program(args);
+        INFO(line << "\n" << r.out);
+        CHECK(r.code == 3);   // queued, not run
+        ++seen;
+    }
+    CHECK(seen >= 4);
+}
+
+TEST_CASE("program: sync schedule takes whole minutes only", "[program][args]") {
+    Home h;
+    const auto file = h.File("q.duckdb", "ERPL_REV");
+    for (const std::string every : {"abc", "0", "-5", "5x", "1.5", "99999999999999999999"}) {
+        const Run r = h.Program({"sync", "schedule", "--every", every, "--yes", "--queue-only",
+                                 "--db", file});
+        INFO(every << ": " << r.out);
+        CHECK(r.code == 2);
+        CHECK_THAT(r.out, ContainsSubstring(every));
+    }
+    CHECK_THAT(Count(file, "_erpl_rev_cli_cmd"), ContainsSubstring(":0"));
+    CHECK(h.Program({"sync", "schedule", "--every", "5", "--yes", "--queue-only", "--db", file})
+              .code == 3);   // queued, not run
+}
+
+TEST_CASE("program: --version prints one line and starts nothing", "[program][cli]") {
+    Home h;
+    const Run r = h.Program({"--version"});
+    CHECK(r.code == 0);
+    CHECK(r.out == std::string("erpl-rev ") + ERPL_REV_VERSION + "\n");
+    CHECK_THAT(h.Program({"--help"}).out, ContainsSubstring("--version"));
 }
 #endif

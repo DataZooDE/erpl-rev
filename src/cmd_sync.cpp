@@ -41,7 +41,7 @@ std::string SyncHelpText(const std::string &sub) {
         return
             "erpl-rev sync create <target> --method M --source S --keys K [flags]\n"
             "  Register a sync target. Methods: SNAPSHOT, WATERMARK, INSERT_ONLY,\n"
-            "  CHANGEDOC, APE_FULL, APE_DELTA (CDC has its own `erpl-rev cdc` verb).\n"
+            "  CHANGEDOC, CDC (then `erpl-rev cdc provision`), APE_FULL, APE_DELTA.\n"
             "  --source S             SAP table, CDS entity (APE) or query.\n"
             "  --keys K               Comma-separated key columns.\n"
             "  --chg-col C            CHANGEDOC change-pointer column.\n"
@@ -80,7 +80,7 @@ std::string SyncHelpText(const std::string &sub) {
 
 bool IsSyncMethod(const std::string &method) {
     static const char *kMethods[] = {"SNAPSHOT", "WATERMARK", "INSERT_ONLY",
-                                     "CHANGEDOC", "APE_FULL", "APE_DELTA"};
+                                     "CHANGEDOC", "CDC", "APE_FULL", "APE_DELTA"};
     std::string upper = method;
     for (auto &c : upper)
         c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
@@ -120,7 +120,7 @@ std::string UnknownFlag(const std::vector<std::string> &args, const std::string 
         {"--partition-by", true}, {"--target-kind", true}, {"--batch", true},
         {"--maxrows", true},      {"--jobs", true},       {"--wait", true},
         {"--parallel", false},    {"--no-verify", false}, {"--no-truncate", false},
-        {"--detach", false},
+        {"--detach", false},      {"--allow-empty-reload", false},
     };
     static const Spec kSyncCreate[] = {
         {"--method", true},   {"--source", true},  {"--keys", true},
@@ -153,9 +153,11 @@ std::string UnknownFlag(const std::vector<std::string> &args, const std::string 
                                         {"--target", true}, {"--source", true},
                                         {"--limit-mb", true}, {"--time-unit", true},
                                         {"--part-col", true},
+                                        {"--allow-empty-reload", false},
                                         {"--jobs", true}, {"--server-group", true} };
     static const Spec kCdc[]        = { {"--target", true}, {"--all", false},
-                                        {"--mode", true}, {"--reconcile", false} };
+                                        {"--mode", true}, {"--reconcile", false},
+                                        {"--replace", false} };
     static const Spec kRetain[]     = { {"--target", true}, {"--window-days", true} };
 
     const Spec *known = nullptr;
@@ -629,13 +631,12 @@ static int SyncCreate(Options &o, const std::string &target) {
 
     // Before any consent prompt or SAP contact: a typo should cost an error,
     // not a password prompt and a persisted row that fails two steps later at
-    // run. CDC is refused here on purpose -- it has its own `erpl-rev cdc`
-    // verb and is not a runnable sync method.
+    // run.
     if (!IsSyncMethod(st.method)) {
         std::fprintf(stderr,
                      "erpl-rev sync create: unknown method '%s'.\n"
                      "  Valid methods: SNAPSHOT, WATERMARK, INSERT_ONLY, CHANGEDOC, "
-                     "APE_FULL, APE_DELTA.\n",
+                     "CDC, APE_FULL, APE_DELTA.\n",
                      st.method.c_str());
         return 2;
     }
@@ -762,7 +763,14 @@ static int SyncSchedule(Options &o) {
         std::fprintf(stderr, "erpl-rev sync schedule: --every <minutes> or --remove.\n");
         return 2;
     }
-    const long long minutes = every.empty() ? 1 : std::atoll(every.c_str());
+    // All of it, and nothing that the job could not be planned with.
+    const bool whole = every.size() <= 6 && every.find_first_not_of("0123456789") == std::string::npos;
+    const long long minutes = every.empty() ? 1 : (whole ? std::atoll(every.c_str()) : 0);
+    if (minutes < 1) {
+        std::fprintf(stderr, "erpl-rev sync schedule: --every %s is not a whole number of minutes "
+                             "from 1 on.\n", every.c_str());
+        return 2;
+    }
     const std::string job = cli::JobName(o.destination, "DELTA");
 
     if (!o.print_abap && !o.dry_run && (o.queue_only || DriverAvailable(o))) {
@@ -1024,6 +1032,7 @@ int RunMass(Options o) {
     if (sub != "run") {
         std::fprintf(stderr, "erpl-rev mass run --target T --source S --part-col C "
                              "[--split STRATEGY]\n"
+                             "  [--allow-empty-reload]\n"
                              "  STRATEGY is records (default), size, time, fiscal, list or key.\n");
         return 2;
     }
@@ -1040,7 +1049,8 @@ int RunMass(Options o) {
         {"part_col", Field(o, "--part-col")},
         {"limit_rows", Field(o, "--limit-rows", "100000")},
         {"limit_mb", Field(o, "--limit-mb")},
-        {"time_unit", Field(o, "--time-unit")}}));
+        {"time_unit", Field(o, "--time-unit")},
+        {"allow_empty_reload", HasFlag(o, "--allow-empty-reload") ? "true" : "false"}}));
 }
 
 int RunCdc(Options o) {
@@ -1071,7 +1081,7 @@ int RunCdc(Options o) {
     if (sub == "provision") {
         if (target.empty()) {
             std::fprintf(stderr,
-                         "erpl-rev cdc provision --target T [--mode MODE]\n"
+                         "erpl-rev cdc provision --target T [--mode MODE] [--replace]\n"
                          "  Register the target first:\n"
                          "    erpl-rev sync create --target T --method CDC "
                          "--source ZTAB --keys CLIENT,ID\n");
@@ -1091,12 +1101,16 @@ int RunCdc(Options o) {
         }
         // This creates real database triggers on a real source table, which is
         // the most consequential thing any CLI verb here does to SAP.
-        if (const int rc = ConsentGate(o, "Create " + mode +
-                                              " database triggers on the source of '" +
-                                              target + "' (" + o.host + ")"))
+        const bool replace = HasFlag(o, "--replace");
+        if (const int rc = ConsentGate(
+                o, (replace ? "Drop the triggers and the log of '" + target +
+                                  "', with the changes not fetched yet, and create "
+                            : std::string("Create ")) +
+                       mode + " database triggers on the source of '" + target + "' (" + o.host + ")"))
             return rc;
         return RunViaDriver(o, "cdc_provision",
-                            BuildParams({{"target", target}, {"mode", mode}}));
+                            BuildParams({{"target", target}, {"mode", mode},
+                                         {"replace", replace ? "true" : "false"}}));
     }
     std::fprintf(stderr, "erpl-rev cdc: expected provision, status or repair.\n");
     return 2;
@@ -1156,9 +1170,16 @@ int RunReplicate(Options o) {
         if (a == "--parallel")  p.parallel = true;
         if (a == "--no-verify") p.verify = false;
         if (a == "--no-truncate") p.truncate = false;
+        if (a == "--allow-empty-reload") p.allow_empty = true;
     }
     if (p.table.empty()) {
         std::fprintf(stderr, "erpl-rev replicate: --table is required.\n");
+        return 2;
+    }
+    // The portions are loaded into an empty target and have no common limit.
+    if (p.parallel && (!p.truncate || p.maxrows > 0)) {
+        std::fprintf(stderr, "erpl-rev replicate: %s does not go together with --parallel/--jobs.\n",
+                     p.truncate ? "--maxrows" : "--no-truncate");
         return 2;
     }
     if (p.target.empty()) {
@@ -1176,7 +1197,10 @@ int RunReplicate(Options o) {
                 {"where", p.where}, {"cds_params", p.cds_params}, {"init", p.init},
                 {"mode", p.mode}, {"batch", std::to_string(p.batch)},
                 {"maxrows", std::to_string(p.maxrows)},
-                {"truncate", p.truncate ? "true" : "false"}});
+                {"parallel", p.parallel ? "true" : "false"},
+                {"jobs", std::to_string(p.jobs)}, {"part_col", p.part_col},
+                {"truncate", p.truncate ? "true" : "false"},
+                {"allow_empty_reload", p.allow_empty ? "true" : "false"}});
             // The driver runs replicate synchronously inside the classrun, which
             // is fine for the common case; --detach and the background-job path
             // remain available through the codegen route for very long loads.

@@ -8,6 +8,7 @@
 #include <set>
 #include "payload.hpp"
 #include "json_util.hpp"
+#include "reload_guard.hpp"
 #include "sxml_binary.hpp"
 
 #include <chrono>
@@ -799,6 +800,9 @@ std::string BuildInsert(const std::string &target,
 
 } // namespace
 
+// The stage of a WATERMARK cycle, `<target>__stg_<run>`, is the same case: its
+// first load reads the whole table. It holds the lease for its own run only.
+//
 // A full reload (SNAPSHOT) reads into `<target>__snap` for as long as the table
 // takes, and the lease of its target lasts 600 s. A second run that finds it
 // expired creates the same stage again under the first one, and the first merges
@@ -806,13 +810,19 @@ std::string BuildInsert(const std::string &target,
 // also those of its parallel workers. Once a minute is enough. If two packages
 // renew it at once, one of them fails, and that is as good.
 static void KeepLease(duckdb::Connection &con, const std::string &staging) {
-    static const std::string suffix = "__snap";
-    if (staging.size() <= suffix.size() ||
-        LowerName(staging.substr(staging.size() - suffix.size())) != suffix)
-        return;
-    con.Query("UPDATE _erpl_rev_delta_state SET lease_ts = now() WHERE lower(target) = lower(" +
-              SqlLit(staging.substr(0, staging.size() - suffix.size())) +
-              ") AND status = 'RUNNING' AND lease_ts < now() - INTERVAL 60 SECOND");
+    const std::string name = LowerName(staging);
+    std::string::size_type end = name.size() > 6 ? name.size() - 6 : 0;
+    std::string of_run;
+    if (!end || name.compare(end, 6, "__snap") != 0) {
+        end = name.rfind("__stg_");
+        if (end == std::string::npos || end == 0) return;
+        const std::string run = name.substr(end + 6);
+        if (run.empty() || run.find_first_not_of("0123456789") != std::string::npos) return;
+        of_run = " AND CAST(active_run_id AS VARCHAR) = '" + run + "'";
+    }
+    con.Query("UPDATE _erpl_rev_delta_state SET lease_ts = now() WHERE lower(target) = " +
+              SqlLit(name.substr(0, end)) + of_run +
+              " AND status = 'RUNNING' AND lease_ts < now() - INTERVAL 60 SECOND");
 }
 
 long long DuckDbBridge::Ingest(const std::string &target,
@@ -1226,14 +1236,16 @@ SnapshotResult DuckDbBridge::SnapshotMerge(const std::string &target,
         res.del = cr->Collection().GetRows().GetValue(2, 0).GetValue<int64_t>();
     }
 
-    // No rows at all, against a target that has some: the same rule as for a
-    // full reload (cycle.cpp). A wrong filter or a missing right reads like an
-    // empty source, and a delete cannot be taken back.
-    if (res.ins + res.upd == 0 && res.del > 0 && !allow_empty)
+    // No rows, or far fewer than the target has: the same rule as for a full
+    // reload (cycle.cpp). A wrong filter or a missing right reads like a source
+    // that lost its rows, and a delete cannot be taken back. Numbers of rows,
+    // not keys: a table that is worked off and filled again loses nothing.
+    const long long held = res.upd + res.del, read = res.ins + res.upd;
+    if (!allow_empty && reload::Refused(held, read, false))
         throw std::runtime_error(
-            "snapshot: the source gave no rows while target " + target + " holds " +
-            std::to_string(res.del) + "; the target was not changed. If the source really "
-            "is empty, register the target with --allow-empty-reload and run it again.");
+            "snapshot: " + reload::Message(target, held, read,
+                                           "register the target with --allow-empty-reload and "
+                                           "run it again."));
 
     // Reconcile the full snapshot onto the target with one native MERGE INTO:
     // update matched keys, insert new keys, delete target keys absent from the
@@ -1439,6 +1451,14 @@ CdcApplyResult DuckDbBridge::CdcApplyInner(const std::string &target,
         throw std::runtime_error("CDC: staging read failed: " + mq->GetError());
     if (mq->RowCount() == 0 || mq->Collection().GetRows().GetValue(0, 0).IsNull()) {
         Exec(con, "DROP TABLE IF EXISTS " + staging);
+        // Nothing to do is a run as well. The planner takes the target that waited
+        // longest; without this a quiet one stays that for ever, and two of them
+        // hold both slots on every tick. BLOCKED stays: only a person ends that. A
+        // WATERMARK target with triggers for its deletes has runs of its own.
+        Exec(con, "UPDATE _erpl_rev_cdc SET last_run_ts=now() WHERE target=" + SqlLit(target));
+        Exec(con, "UPDATE _erpl_rev_delta_state SET last_run_ts=now(), rows_applied=0, "
+                  "status='IDLE', fail_count=0, last_error=NULL WHERE target=" +
+                  SqlLit(target) + " AND method='CDC' AND coalesce(status,'') <> 'BLOCKED'");
         return res;   // applied=false
     }
     const long long max_seq = mq->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>();

@@ -224,7 +224,24 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
                 " -- otherwise drift is asked about a staging table that does not
                 " exist yet, and silently never fires.
                 iv_drift_target TYPE csequence OPTIONAL
+                " The target may lose all or most of its rows, see check_reload.
+                iv_allow_empty TYPE abap_bool DEFAULT abap_false
       RETURNING VALUE(rs)     TYPE ty_repl.
+
+    "! May a full load replace what iv_target holds? Asked before the target is
+    "! dropped. A wrong filter, a wrong client or a missing right reads like a
+    "! source that lost its rows, without an error. So a source that gives no rows,
+    "! or (without a filter) less than half of those in the target, is refused. The
+    "! server knows the limit; the source is counted only when there is one.
+    "! iv_rows: the rows, when the caller has read them already.
+    CLASS-METHODS check_reload
+      IMPORTING iv_target       TYPE csequence
+                iv_tab          TYPE csequence DEFAULT ''
+                iv_where        TYPE string DEFAULT ''
+                iv_params       TYPE string DEFAULT ''
+                iv_filtered     TYPE abap_bool DEFAULT abap_false
+                iv_rows         TYPE i DEFAULT -1
+      RETURNING VALUE(rv_error) TYPE string.
 
     "! Partitioned PARALLEL full-load. The coordinator (re)creates the heap target,
     "! splits the source into iv_jobs DISJOINT ranges of iv_part_col (a numeric/NUMC
@@ -246,6 +263,7 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
                 iv_params   TYPE string DEFAULT ''
                 ii_progress TYPE REF TO zif_erpl_rev_progress OPTIONAL
                 iv_record   TYPE abap_bool DEFAULT abap_true
+                iv_allow_empty TYPE abap_bool DEFAULT abap_false
       RETURNING VALUE(rs)   TYPE ty_repl.
 
     "! Keep the text a CDS view has now, in _erpl_rev_source_def, before it is
@@ -282,6 +300,17 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
                 iv_params TYPE string DEFAULT ''
       RETURNING VALUE(rv) TYPE string.
 
+    "! Smallest and largest value of a column at the source, as text: a negative
+    "! number with its sign in front, a date as YYYYMMDD.
+    CLASS-METHODS col_bounds
+      IMPORTING iv_tab    TYPE csequence
+                iv_col    TYPE csequence
+                iv_where  TYPE csequence DEFAULT ''
+                iv_params TYPE string DEFAULT ''
+      EXPORTING ev_min    TYPE string
+                ev_max    TYPE string
+                ev_error  TYPE string.
+
     "! Auto-pick the best partition column for replicate_parallel from a field
     "! list (describe_table-fields): a numeric column whose zero-padded values
     "! range-partition correctly — NUMC / INT1/2/4/8 / DEC(.,0), never CLNT.
@@ -291,6 +320,12 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
     CLASS-METHODS pick_partition_col
       IMPORTING it_fields     TYPE tt_field
       RETURNING VALUE(rv_col) TYPE string.
+
+    "! Is a column of this DDIC type a number? Open SQL compares it with plain
+    "! numbers only, and digits in a text (NUMC, CHAR) with quoted text only.
+    CLASS-METHODS is_number
+      IMPORTING iv_datatype TYPE csequence
+      RETURNING VALUE(rv)   TYPE abap_bool.
 
     "! Recommend a parallel job count for a row count. Below iv_min rows parallel
     "! isn't worth the job-dispatch overhead -> 1 (serial). Otherwise aim for
@@ -347,6 +382,7 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
                 iv_maxrows  TYPE i DEFAULT 0
                 iv_batch    TYPE i DEFAULT 50000
                 ii_progress TYPE REF TO zif_erpl_rev_progress OPTIONAL
+                iv_allow_empty TYPE abap_bool DEFAULT abap_false
       RETURNING VALUE(rs)   TYPE ty_repl.
 
     "! Build a dynamic internal table from a query result (columns+rows JSON),
@@ -429,6 +465,7 @@ CLASS zcl_erpl_rev_util DEFINITION PUBLIC FINAL CREATE PUBLIC.
                 iv_params     TYPE csequence OPTIONAL
                 iv_max_attempts TYPE i DEFAULT 3
                 ii_progress   TYPE REF TO zif_erpl_rev_progress OPTIONAL
+                iv_allow_empty TYPE abap_bool DEFAULT abap_false   " see check_reload
       RETURNING VALUE(rs)     TYPE ty_repl.
 
     "! One SAP-side cell as canonical comparison text.
@@ -1106,9 +1143,11 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD tables_in.
-    DATA(lv_text) = replace( val = CONV string( iv_text ) pcre = `'(?:[^']|'')*'` with = `''` occ = 0 ).
-    lv_text = replace( val = lv_text pcre = '`(?:[^`]|``)*`' with = `''` occ = 0 ).
-    FIND ALL OCCURRENCES OF PCRE `(?i)\b(?:FROM|JOIN)[\s(]+([\w/$]+)` IN lv_text RESULTS DATA(lt_hit).
+    " A doubled quote in a literal: two literals side by side, and both go.
+    DATA(lv_text) = replace( val = CONV string( iv_text ) regex = `'[^']*'` with = `''` occ = 0 ).
+    lv_text = replace( val = lv_text regex = '`[^`]*`' with = `''` occ = 0 ).
+    FIND ALL OCCURRENCES OF REGEX `\b(?:FROM|JOIN)[[:space:](]+([[:alnum:]_/$]+)` IN lv_text
+      IGNORING CASE RESULTS DATA(lt_hit).
     LOOP AT lt_hit INTO DATA(ls_hit).
       READ TABLE ls_hit-submatches INTO DATA(ls_sub) INDEX 1.
       APPEND to_upper( substring( val = lv_text off = ls_sub-offset len = ls_sub-length ) ) TO rt.
@@ -1118,8 +1157,8 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
   METHOD check_source.
     DATA(lv_tab) = to_upper( condense( CONV string( iv_tab ) ) ).
     " A FROM clause could name more tables than the one that is checked.
-    FIND PCRE `^[\w/$]{1,30}$` IN lv_tab.
-    IF sy-subrc <> 0.
+    IF lv_tab IS INITIAL OR strlen( lv_tab ) > 30
+       OR lv_tab CN `ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_/$`.
       rv_error = |not the name of a table or view: { lv_tab }|.
       RETURN.
     ENDIF.
@@ -1141,6 +1180,71 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
                  |TABLE { lv_tab }) nor S_TABU_DIS (ACTVT 03, DICBERCLS { lv_group })|.
       RETURN.
     ENDLOOP.
+  ENDMETHOD.
+
+  METHOD col_bounds.
+    " The variables have the type of the column: SAP moves a whole number into no text.
+    DATA: lr_min TYPE REF TO data, lr_max TYPE REF TO data, lt_w TYPE string_table.
+    FIELD-SYMBOLS: <lv_min> TYPE simple, <lv_max> TYPE simple.
+    CLEAR: ev_min, ev_max, ev_error.
+    DATA(lv_col) = to_upper( CONV string( iv_col ) ).
+    DATA(lv_type) = |{ to_upper( CONV string( iv_tab ) ) }-{ lv_col }|.
+    DATA(lv_from) = source_from( iv_tab = iv_tab iv_params = iv_params ).
+    DATA(lv_sel) = |MIN( { lv_col } ), MAX( { lv_col } )|.
+    IF iv_where IS NOT INITIAL. APPEND iv_where TO lt_w. ENDIF.
+    TRY.
+        CREATE DATA lr_min TYPE (lv_type).
+        CREATE DATA lr_max TYPE (lv_type).
+        ASSIGN lr_min->* TO <lv_min>.
+        ASSIGN lr_max->* TO <lv_max>.
+        SELECT (lv_sel) FROM (lv_from) WHERE (lt_w) INTO (@<lv_min>, @<lv_max>).
+        ENDSELECT.
+        ev_min = condense( |{ <lv_min> }| ).
+        ev_max = condense( |{ <lv_max> }| ).
+      CATCH cx_root INTO DATA(lx).
+        ev_error = |bounds of { iv_tab }.{ lv_col } could not be read: { lx->get_text( ) }|.
+    ENDTRY.
+  ENDMETHOD.
+
+  METHOD check_reload.
+    DATA: lv_plan TYPE string, lv_min TYPE string, lv_msg TYPE c LENGTH 255.
+    DATA lv_rows TYPE p LENGTH 16.   " an integer is too small for the largest tables
+    DATA(lv_filter) = COND string( WHEN iv_filtered = abap_true OR iv_where IS NOT INITIAL
+                                     OR iv_params IS NOT INITIAL THEN `true` ELSE `false` ).
+    lv_rows = iv_rows.
+    DO 2 TIMES.
+      DATA(lv_ask) = |\{"filtered":{ lv_filter }| &&
+                     COND string( WHEN lv_rows >= 0 THEN |,"rows":{ lv_rows }| ELSE `` ) && `}`.
+      CALL FUNCTION 'Z_DUCKDB_PLAN' DESTINATION gv_dest
+        EXPORTING  iv_action = 'RELOAD_CHECK'
+                   iv_target = CONV string( iv_target )
+                   iv_params = lv_ask
+        IMPORTING  ev_plan   = lv_plan
+                   ev_error  = rv_error
+        EXCEPTIONS system_failure        = 1 MESSAGE lv_msg
+                   communication_failure = 2 MESSAGE lv_msg
+                   OTHERS                = 3.
+      IF sy-subrc <> 0.
+        rv_error = |RELOAD_CHECK RFC subrc={ sy-subrc } { lv_msg }|.
+        RETURN.
+      ENDIF.
+      " A server of before this check.
+      IF rv_error CS 'unknown plan action'. CLEAR rv_error. RETURN. ENDIF.
+      IF rv_error IS NOT INITIAL OR lv_rows >= 0. RETURN. ENDIF.
+      FIND REGEX '"min_rows":([0-9]+)' IN lv_plan SUBMATCHES lv_min.
+      IF lv_min IS INITIAL OR lv_min = '0'. RETURN. ENDIF.
+
+      DATA(lv_from) = source_from( iv_tab = iv_tab iv_params = iv_params ).
+      DATA lt_w TYPE string_table.
+      IF iv_where IS NOT INITIAL. APPEND iv_where TO lt_w. ENDIF.
+      TRY.
+          SELECT COUNT(*) FROM (lv_from) WHERE (lt_w) INTO @lv_rows.
+        CATCH cx_root INTO DATA(lx).
+          rv_error = |{ iv_tab } could not be counted, so { iv_target } was not changed: | &&
+                     |{ lx->get_text( ) }|.
+          RETURN.
+      ENDTRY.
+    ENDDO.
   ENDMETHOD.
 
   METHOD check_native.
@@ -1261,6 +1365,11 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     " partitioned parallel replication, where N workers append disjoint key ranges
     " into one target and the coordinator builds the PK once after they all finish.
     IF iv_truncate = abap_true AND iv_create = abap_true.
+      IF iv_allow_empty = abap_false.
+        rs-error = check_reload( iv_target = iv_target iv_tab = iv_tab iv_where = iv_where
+                                 iv_params = iv_params iv_filtered = xsdbool( iv_maxrows > 0 ) ).
+        IF rs-error IS NOT INITIAL. RETURN. ENDIF.
+      ENDIF.
       DATA(ls_q) = query( |DROP TABLE IF EXISTS { iv_target }; { ls_desc-ddl_nopk }| ).
       IF ls_q-error IS NOT INITIAL. rs-error = ls_q-error. RETURN. ENDIF.
     ENDIF.
@@ -1523,29 +1632,34 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     IF ld-error IS NOT INITIAL.  rs-error = ld-error. RETURN. ENDIF.
     IF ld-keys IS INITIAL.       rs-error = 'parallel load needs a keyed table'. RETURN. ENDIF.
 
+    " Here, because the portions no longer know the filter.
+    IF iv_allow_empty = abap_false.
+      rs-error = check_reload( iv_target = iv_target iv_tab = iv_tab
+                               iv_where = iv_where iv_params = iv_params ).
+      IF rs-error IS NOT INITIAL. RETURN. ENDIF.
+    ENDIF.
+
     " partition column width (zero-padded NUMC/INT key)
     DATA(lv_pc) = to_upper( CONV string( iv_part_col ) ).
     DATA lv_len TYPE i.
-    LOOP AT ld-fields INTO DATA(lf) WHERE name = lv_pc. lv_len = lf-length. ENDLOOP.
+    DATA lv_num TYPE abap_bool.
+    LOOP AT ld-fields INTO DATA(lf) WHERE name = lv_pc.
+      lv_len = lf-length.
+      lv_num = is_number( lf-datatype ).
+      DATA(lv_date) = xsdbool( lf-datatype = 'DATS' ).
+      " The ranges are whole numbers: 1.5 would fall between two of them.
+      IF lf-decimals > 0.
+        rs-error = |partition column { lv_pc } has decimals; choose a whole number|.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
     IF lv_len = 0. rs-error = |partition column { lv_pc } not found|. RETURN. ENDIF.
 
     " min/max of the partition column at the SAP source (honoring iv_where + any
     " CDS parameters via the same dynamic FROM token the workers use).
-    DATA(lv_from) = source_from( iv_tab = iv_tab iv_params = iv_params ).
-    DATA(lv_sel) = |MIN( { lv_pc } ), MAX( { lv_pc } )|.
-    DATA lt_w TYPE string_table.
-    IF iv_where IS NOT INITIAL. APPEND iv_where TO lt_w. ENDIF.
-    DATA: lv_mins TYPE c LENGTH 40, lv_maxs TYPE c LENGTH 40.
-    TRY.
-        IF lt_w IS INITIAL.
-          SELECT (lv_sel) FROM (lv_from) INTO (@lv_mins, @lv_maxs).
-          ENDSELECT.
-        ELSE.
-          SELECT (lv_sel) FROM (lv_from) WHERE (lt_w) INTO (@lv_mins, @lv_maxs).
-          ENDSELECT.
-        ENDIF.
-      CATCH cx_root INTO DATA(lx_mm). rs-error = |min/max failed: { lx_mm->get_text( ) }|. RETURN.
-    ENDTRY.
+    col_bounds( EXPORTING iv_tab = iv_tab iv_col = lv_pc iv_where = iv_where iv_params = iv_params
+                IMPORTING ev_min = DATA(lv_mins) ev_max = DATA(lv_maxs) ev_error = rs-error ).
+    IF rs-error IS NOT INITIAL. RETURN. ENDIF.
 
     " the column must be DIGIT-VALUED (NUMC, or a CHAR/DATS key of digits like a
     " document number) so its values range-partition numerically. A non-numeric
@@ -1554,12 +1668,19 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     DATA: lv_min TYPE p LENGTH 16, lv_max TYPE p LENGTH 16.
     TRY.
         lv_min = lv_mins. lv_max = lv_maxs.
-      CATCH cx_sy_conversion_no_number.
+      CATCH cx_sy_conversion_error.
         rs-error = |partition column { lv_pc } is not numeric-valued | &&
-                   |(min=[{ condense( lv_mins ) }] max=[{ condense( lv_maxs ) }]); | &&
+                   |(min=[{ lv_mins }] max=[{ lv_maxs }]); | &&
                    |choose a NUMC/integer or digit-valued key column|.
         RETURN.
     ENDTRY.
+
+    " Dates are cut by days: a range that ends with '20271399' is refused.
+    DATA lv_day TYPE d.
+    IF lv_date = abap_true.
+      lv_day = lv_mins. lv_min = CONV i( lv_day ).
+      lv_day = lv_maxs. lv_max = CONV i( lv_day ).
+    ENDIF.
 
     DATA(lv_span) = lv_max - lv_min + 1.
     DATA lv_step TYPE p LENGTH 16.
@@ -1576,8 +1697,14 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
       IF lv_lo > lv_max. EXIT. ENDIF.   " more jobs than distinct keys
       DATA(lv_los) = condense( |{ lv_lo }| ).
       DATA(lv_his) = condense( |{ lv_hi }| ).
-      DATA(lv_range) = |{ lv_pc } BETWEEN '{ lv_los WIDTH = lv_len ALIGN = RIGHT PAD = '0' }'| &&
-                       | AND '{ lv_his WIDTH = lv_len ALIGN = RIGHT PAD = '0' }'|.
+      IF lv_date = abap_true.
+        lv_day = CONV i( lv_lo ). lv_los = lv_day.
+        lv_day = CONV i( lv_hi ). lv_his = lv_day.
+      ENDIF.
+      DATA(lv_range) = COND string( WHEN lv_num = abap_true
+        THEN |{ lv_pc } BETWEEN { lv_los } AND { lv_his }|
+        ELSE |{ lv_pc } BETWEEN '{ lv_los WIDTH = lv_len ALIGN = RIGHT PAD = '0' }'| &&
+             | AND '{ lv_his WIDTH = lv_len ALIGN = RIGHT PAD = '0' }'| ).
       APPEND VALUE #( portion_no = lv_i
                       predicate  = COND string( WHEN iv_where IS NOT INITIAL
                                                 THEN |( { iv_where } ) AND ( { lv_range } )|
@@ -1592,6 +1719,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
                              iv_init     = iv_init
                              iv_batch    = iv_batch
                              iv_params   = iv_params
+                             iv_allow_empty = abap_true     " asked above
                              ii_progress = ii_progress ).
   ENDMETHOD.
 
@@ -1623,6 +1751,11 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
       ENDIF.
     ENDLOOP.
     rv_col = COND string( WHEN lv_best_key IS NOT INITIAL THEN lv_best_key ELSE lv_best_any ).
+  ENDMETHOD.
+
+  METHOD is_number.
+    rv = xsdbool( iv_datatype = 'INT1' OR iv_datatype = 'INT2' OR iv_datatype = 'INT4'
+               OR iv_datatype = 'INT8' OR iv_datatype = 'DEC' ).
   ENDMETHOD.
 
   METHOD recommend_jobs.
@@ -1689,8 +1822,8 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     IF iv_where IS NOT INITIAL. lv_sql = |{ lv_sql } WHERE { iv_where }|. ENDIF.
     GET TIME STAMP FIELD DATA(lv_t0).
     " A synchronous ingest RFC does an implicit COMMIT that invalidates an open DB
-    " cursor (same gotcha as Open SQL). So we (1) read metadata + close, (2) create
-    " the target, (3) read ALL rows into memory + close, then (4) ingest in slices —
+    " cursor (same gotcha as Open SQL). So we (1) read metadata + close, (2) read ALL
+    " rows into memory + close, (3) create the target, then (4) ingest in slices —
     " never holding the ADBC cursor across an RFC. Bounded by result size (keyless).
     DATA lo_res TYPE REF TO cl_sql_result_set.
     TRY.
@@ -1731,11 +1864,6 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     ENDLOOP.
     IF lt_comp IS INITIAL. rs-error = 'native source has no columns'. RETURN. ENDIF.
 
-    " (re)create the heap target (no PK: native/BW is full-load, keyless).
-    DATA(lc) = query( |DROP TABLE IF EXISTS { iv_target }; | &&
-                      |CREATE TABLE IF NOT EXISTS { iv_target } ({ concat_lines_of( table = lt_cols sep = `, ` ) });| ).
-    IF lc-error IS NOT INITIAL. rs-error = lc-error. RETURN. ENDIF.
-
     DATA(lo_tab) = cl_abap_tabledescr=>create( cl_abap_structdescr=>create( lt_comp ) ).
     DATA: lr_all TYPE REF TO data, lr_pkg TYPE REF TO data.
     CREATE DATA lr_all TYPE HANDLE lo_tab.
@@ -1744,7 +1872,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     ASSIGN lr_all->* TO <all>.
     ASSIGN lr_pkg->* TO <pkg>.
 
-    " (3) read ALL rows into memory on a FRESH cursor (no RFC in this loop).
+    " (2) read ALL rows into memory on a FRESH cursor (no RFC in this loop).
     TRY.
         DATA(lo_r2) = NEW cl_sql_statement( )->execute_query( lv_sql ).
         lo_r2->set_param_table( lr_pkg ).
@@ -1759,6 +1887,17 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
       CATCH cx_root INTO DATA(lx).
         rs-error = |native fetch failed: { lx->get_text( ) }|. RETURN.
     ENDTRY.
+
+    " (re)create the heap target (no PK: native/BW is full-load, keyless), now that
+    " the rows are here: a read that failed or gave nothing leaves it as it was.
+    IF iv_own_log = abap_false AND iv_allow_empty = abap_false.
+      rs-error = check_reload( iv_target = iv_target iv_rows = lines( <all> )
+                               iv_filtered = xsdbool( iv_where IS NOT INITIAL OR iv_maxrows > 0 ) ).
+      IF rs-error IS NOT INITIAL. RETURN. ENDIF.
+    ENDIF.
+    DATA(lc) = query( |DROP TABLE IF EXISTS { iv_target }; | &&
+                      |CREATE TABLE IF NOT EXISTS { iv_target } ({ concat_lines_of( table = lt_cols sep = `, ` ) });| ).
+    IF lc-error IS NOT INITIAL. rs-error = lc-error. RETURN. ENDIF.
 
     " (4) ingest in slices (each ingest RFC commits, but no cursor is open now).
     DATA(lv_pkg) = COND i( WHEN iv_batch > 0 THEN iv_batch ELSE 50000 ).
@@ -2000,6 +2139,10 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     " ranges concurrently, and the PK is built once at the end. iv_recreate is
     " false on a restart, where the finished portions' rows must survive.
     IF iv_recreate = abap_true.
+      IF iv_allow_empty = abap_false.
+        rs-error = check_reload( iv_target = iv_target iv_tab = iv_tab iv_params = iv_params ).
+        IF rs-error IS NOT INITIAL. RETURN. ENDIF.
+      ENDIF.
       DATA(lc) = query( |DROP TABLE IF EXISTS { iv_target }; { ld-ddl_nopk }| ).
       IF lc-error IS NOT INITIAL. rs-error = lc-error. RETURN. ENDIF.
     ENDIF.
@@ -2082,7 +2225,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
       IF ii_progress IS BOUND.
         DATA(lv_done) = lv_started - lv_open.
         DATA(lqc) = query( |SELECT count(*) AS c FROM { iv_target }| ).
-        FIND PCRE '"c":(\d+)' IN lqc-rows SUBMATCHES DATA(lv_loaded).
+        FIND REGEX '"c":([0-9]+)' IN lqc-rows SUBMATCHES DATA(lv_loaded).
         ii_progress->note(
           iv_text = |mass load: { lv_done }/{ lv_started } portions done, { lv_loaded } rows|
           iv_done = lv_done iv_total = lv_started ).
@@ -2116,7 +2259,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
     ENDIF.
 
     DATA(lq) = query( |SELECT count(*) AS c FROM { iv_target }| ).
-    FIND PCRE '"c":(\d+)' IN lq-rows SUBMATCHES DATA(lv_c).
+    FIND REGEX '"c":([0-9]+)' IN lq-rows SUBMATCHES DATA(lv_c).
     rs-rows_affected = lv_c.
   ENDMETHOD.
 
@@ -2211,7 +2354,7 @@ CLASS zcl_erpl_rev_util IMPLEMENTATION.
         " bytes -- across 3000 rows x 390 columns.
       WHEN OTHERS.                             " CHAR/CLNT/NUMC/CUKY/UNIT/LANG/...
         rv = CONV string( <v> ).
-        REPLACE PCRE '\s+$' IN rv WITH ``.    " right-trim (CHAR is blank-padded)
+        REPLACE REGEX '[[:space:]]+\z' IN rv WITH ``.    " right-trim (CHAR is blank-padded)
     ENDCASE.
   ENDMETHOD.
 

@@ -128,6 +128,13 @@ namespace cdc {
 // False if the registered log table is another server's, as after copying a
 // database. Empty (nothing registered) belongs to everybody.
 bool BelongsTo(const std::string &destination, const std::string &log_table);
+// Why a target must not be provisioned again, or empty. Provisioning drops its
+// triggers and its log, and the changes in there that no cycle fetched yet.
+// `status`: of its registration, empty when there is none.
+std::string AlreadyCapturing(const std::string &destination, const std::string &target,
+                             const std::string &source, const std::string &log_table,
+                             const std::string &status);
+
 // "" when it belongs, else what to tell the person. The command in it repeats
 // the server and the registered mode: without them provision would go to
 // ERPL_REV and set up DELETE_ONLY.

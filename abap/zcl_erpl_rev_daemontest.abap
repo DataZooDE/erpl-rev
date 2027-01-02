@@ -52,7 +52,7 @@ CLASS zcl_erpl_rev_daemontest IMPLEMENTATION.
     " when both were null. Three assertions about the singleton could not
     " fail, which is the whole thing this suite exists to check.
     DATA(ls) = zcl_erpl_rev_util=>query( iv_sql ).
-    FIND PCRE '"[^"]+"\s*:\s*"([^"]*)"' IN ls-rows SUBMATCHES rv.
+    FIND REGEX '"[^"]+"\s*:\s*"([^"]*)"' IN ls-rows SUBMATCHES rv.
     IF sy-subrc <> 0. CLEAR rv. ENDIF.
   ENDMETHOD.
 
@@ -177,7 +177,8 @@ CLASS zcl_erpl_rev_daemontest IMPLEMENTATION.
 
     DATA(lv_cpe) = zcl_erpl_rev_cdc=>provision(
       iv_target = 'dmn_cdc' iv_source = 'ZDELTA_ALL'
-      iv_keys = 'CLIENT,BUKRS,BELNR,GJAHR,BUZEI' iv_mode = 'KEYS_IUD' ).
+      iv_keys = 'CLIENT,BUKRS,BELNR,GJAHR,BUZEI' iv_mode = 'KEYS_IUD'
+      iv_replace = abap_true ).
     ok( cond = xsdbool( lv_cpe IS INITIAL )
         what = 'DAEMON-CDC: the trigger target provisioned' detail = lv_cpe ).
 

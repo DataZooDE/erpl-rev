@@ -5,8 +5,11 @@
 // they show that no place was forgotten, not that the code compiles or works.
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <regex>
+#include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "abap_assets.hpp"
@@ -283,5 +286,110 @@ TEST_CASE("abap: a second server under one name is always found", "[destination]
     for (const auto &a : abap::ProductionAssets()) {
         INFO(a.name);
         CHECK(Code(a.text).find("iv_rounds") == std::string::npos);
+    }
+}
+
+TEST_CASE("abap: a full load looks at the source before it drops its target", "[abap][reload]") {
+    for (const char *name : {"replicate", "replicate_portions", "replicate_native"}) {
+        INFO(name);
+        const std::string body = Method("ZCL_ERPL_REV_UTIL", name);
+        const auto drop = body.find("|DROP TABLE IF EXISTS { iv_target }");
+        const auto look = body.find("check_reload(");
+        REQUIRE(drop != std::string::npos);
+        REQUIRE(look != std::string::npos);
+        CHECK(look < drop);
+    }
+    // Both calls of the server: the limit first, and the count only when there is one.
+    const std::string check = Method("ZCL_ERPL_REV_UTIL", "check_reload");
+    CHECK(Has(check, "'RELOAD_CHECK'"));
+    CHECK(Has(check, "SELECT COUNT(*)"));
+    // The stages of a cycle are empty before each run; their own commit looks at the rows.
+    CHECK(Has(Method("ZCL_ERPL_REV_DELTA", "run_watermark"), "iv_allow_empty = abap_true"));
+    CHECK(Has(Method("ZCL_ERPL_REV_DELTA", "run_snapshot"), "iv_allow_empty = abap_true"));
+    CHECK(Has(Method("ZCL_ERPL_REV_CDC", "run"), "iv_allow_empty = abap_true"));
+}
+
+TEST_CASE("abap: triggers are dropped only after the server agreed", "[abap][cdc]") {
+    const std::string body = Method("ZCL_ERPL_REV_CDC", "provision");
+    const auto ask = body.find("iv_action = 'PROVISION'");
+    REQUIRE(ask != std::string::npos);
+    CHECK(ask < body.find("exec_native("));
+    CHECK(Has(body, "iv_replace = abap_true"));
+    CHECK(Has(Method("ZCL_ERPL_REV_CLIDRV", "execute"), "iv_key = 'replace'"));
+}
+
+TEST_CASE("abap: a parallel load knows a number column", "[abap]") {
+    const std::string body = Method("ZCL_ERPL_REV_UTIL", "replicate_parallel");
+    CHECK(Has(body, "is_number( "));
+    CHECK(Has(body, "BETWEEN { lv_los } AND { lv_his }"));
+    CHECK(Has(Method("ZCL_ERPL_REV_CLIDRV", "execute"), R"("part_numeric":true)"));
+    CHECK(Has(Method("ZCL_ERPL_REV_CLIDRV", "execute"), R"("part_date":true)"));
+    CHECK(Has(body, "'DATS'"));
+}
+
+TEST_CASE("abap: a mass run compares what it loaded with the source", "[abap][driver]") {
+    const std::string body = Method("ZCL_ERPL_REV_CLIDRV", "execute");
+    const auto from = body.find("WHEN 'mass_run'."), to = body.find("WHEN 'cdc_provision'.");
+    REQUIRE(from < to);
+    const std::string branch = body.substr(from, to - from);
+    const auto load = branch.find("replicate_portions(");
+    REQUIRE(load != std::string::npos);
+    // Counted again afterwards: the source may have moved while the jobs ran.
+    CHECK(branch.find("SELECT COUNT(*)", load) != std::string::npos);
+    CHECK(branch.find("is not complete", load) != std::string::npos);
+    CHECK(branch.find("ls_mr-rows_affected < ", load) != std::string::npos);
+}
+
+TEST_CASE("abap: the driver loads in parallel when it is asked to", "[abap][driver]") {
+    const std::string body = Method("ZCL_ERPL_REV_CLIDRV", "execute");
+    const auto from = body.find("WHEN 'replicate'."), to = body.find("WHEN 'sync_register'.");
+    REQUIRE(from < to);
+    const std::string branch = body.substr(from, to - from);
+    for (const char *part : {"'parallel'", "'jobs'", "'part_col'", "pick_partition_col(",
+                             "recommend_jobs(", "replicate_parallel("}) {
+        INFO(part);
+        CHECK(Has(branch, part));
+    }
+}
+
+TEST_CASE("abap: the periodic job pauses a failing target too", "[abap][schedule]") {
+    const std::string body = Method("ZCL_ERPL_REV_DELTA", "due");
+    CHECK(Has(body, "fail_count"));
+    CHECK(Has(body, "parked_until"));
+    CHECK(Has(body, "'BLOCKED'"));
+}
+
+TEST_CASE("abap: a refused APE_FULL run leaves no subscription behind", "[abap][ape]") {
+    const std::string body = Method("ZCL_ERPL_REV_DELTA", "run_ape_full");
+    const auto stop = body.find("ape_stop( lv_uuid )");
+    const auto erase = body.find("ape_erase_for_graph( lv_uuid )");
+    REQUIRE(stop != std::string::npos);
+    REQUIRE(erase != std::string::npos);
+    CHECK(body.find("RETURN.", stop) > erase);
+}
+
+TEST_CASE("abap: a trigger target runs wherever a target is run", "[abap][cdc]") {
+    // sync run, the periodic job and the daemon: all through this method, so the
+    // lease keeps two of them from using one stage.
+    const std::string run = Method("ZCL_ERPL_REV_DELTA", "run");
+    const auto cdc = run.find("zcl_erpl_rev_cdc=>run(");
+    REQUIRE(cdc != std::string::npos);
+    CHECK(run.find("try_lease(") < cdc);
+    CHECK_FALSE(Has(Source("Z_ERPL_REV_DAEMON"), "zcl_erpl_rev_cdc=>run("));
+    // Setup creates and activates one object after the other.
+    std::vector<std::string_view> order;
+    for (const auto &a : erpl_rev::abap::ProductionAssets()) order.push_back(a.name);
+    CHECK(std::find(order.begin(), order.end(), "ZCL_ERPL_REV_CDC") <
+          std::find(order.begin(), order.end(), "ZCL_ERPL_REV_DELTA"));
+}
+
+TEST_CASE("abap: no statement needs a release after 7.40", "[abap][release]") {
+    // PCRE came with 7.55, in FIND and REPLACE as well as in the string functions.
+    const std::regex pcre(R"(\bPCRE\b|\bpcre\s*=)");
+    for (const auto &a : abap::ProductionAssets()) {
+        INFO(a.name);
+        std::istringstream in(Code(a.text));
+        for (std::string line; std::getline(in, line);)
+            if (std::regex_search(line, pcre)) CHECK(line == "");
     }
 }

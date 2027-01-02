@@ -246,9 +246,9 @@ TEST_CASE("sync create only accepts known delta methods", "[cli]") {
     CHECK(erpl_rev::cmd::IsSyncMethod("APE_DELTA"));
     CHECK(erpl_rev::cmd::IsSyncMethod("snapshot"));   // case-insensitive
     CHECK_FALSE(erpl_rev::cmd::IsSyncMethod("BANANA"));
-    // CDC has its own `erpl-rev cdc` verb; as a sync method it registers and
-    // then fails at run, which is exactly the deferred failure above.
-    CHECK_FALSE(erpl_rev::cmd::IsSyncMethod("CDC"));
+    // `cdc provision` takes source and keys from this registration, and the daemon
+    // runs only targets whose method is CDC.
+    CHECK(erpl_rev::cmd::IsSyncMethod("CDC"));
     CHECK_FALSE(erpl_rev::cmd::IsSyncMethod(""));
 }
 

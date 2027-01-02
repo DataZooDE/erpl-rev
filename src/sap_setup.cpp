@@ -1534,6 +1534,15 @@ int RunSetup(Options o) {
                   << " and got an answer.\n";
         return failures ? 1 : 0;
     }
+    // At a first setup no server can answer yet: it needs what was just created.
+    // So the work is done if the destination is there and only the answer is missing.
+    const ServerSeen *own = FindServer(after, NameOf(o.destination));
+    if (!failures && own && !own->two && own->rc != 0) {
+        std::cout << "\nSetup is done. The server at " << NameOf(o.destination)
+                  << " does not answer yet: start it, and if\n"
+                     "the gateway refuses it, see the handout. Then run `erpl-rev doctor`.\n";
+        return 0;
+    }
     std::cout << "\nDeployed, but the round trip did NOT complete yet.\n"
                  "That is expected if the server is not running, or if the gateway has not\n"
                  "been told to accept the registration — see the handout, then start the\n"

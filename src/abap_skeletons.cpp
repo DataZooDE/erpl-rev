@@ -63,7 +63,7 @@ CLASS $ERPL_CLASS$ IMPLEMENTATION.
       WITH r_kp     = $ERPL_KIND_P$
       WITH r_kt     = $ERPL_KIND_T$
       WITH p_dest   = $ERPL_DEST$
-      WITH p_part   = $ERPL_PARTBY$$ERPL_RFCD$
+      WITH p_part   = $ERPL_PARTBY$$ERPL_SHRINK$$ERPL_RFCD$
       VIA JOB lv_jn NUMBER lv_jc AND RETURN.
 
     CALL FUNCTION 'JOB_CLOSE'
@@ -302,6 +302,8 @@ std::string RenderReplicate(const ReplicateParams &p, const std::string &nonce) 
      .Set("KIND_T", Bool(p.target_kind == "table"))
      .Set("DEST", Backtick(p.dest, "--dest"))
      .Set("PARTBY", Backtick(p.partition_by, "--partition-by"))
+     // Only when it is asked for: ABAP of before does not know the field.
+     .Set("SHRINK", p.allow_empty ? "\n      WITH p_shrnk  = abap_true" : "")
      .Set("RFCD", RfcdLine(p.destination, "p_rfcd  "))
      .Set("SERVER", ServerBlock(p.destination, kErrorLines));
     return t.Render();

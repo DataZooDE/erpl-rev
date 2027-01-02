@@ -3,6 +3,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "reload_guard.hpp"
 #include "sql_name.hpp"
 
 namespace erpl_rev {
@@ -802,22 +803,24 @@ CommitResult Commit(duckdb::Connection &con, const std::string &target, long lon
         }
     }
 
-    // A reload that staged nothing, against a target that is not empty, is
+    // A reload that staged nothing, or far fewer rows than the target holds, is
     // refused. See the migration for v7: the reader cannot distinguish "the
     // source is empty" from "a filter matched nothing", and only one of those
     // two readings is recoverable. Before BEGIN, so the message is clean.
     if (load_plan.truncate_target && have_target && !st.allow_empty_reload) {
-        const auto staged = have_stage ? Scalar(con, "SELECT count(*) FROM " + stage) : "0";
-        const auto held = Scalar(con, "SELECT count(*) FROM " + target);
-        if (staged == "0" && held != "0") {
+        const long long staged =
+            have_stage ? std::stoll(Scalar(con, "SELECT count(*) FROM " + stage)) : 0;
+        const long long held = std::stoll(Scalar(con, "SELECT count(*) FROM " + target));
+        if (reload::Refused(held, staged, false)) {
             // As above: the catch owns delta_state.
-            con.Query("UPDATE _erpl_rev_run_stats SET status='ERROR', error_text="
-                      "'reload staged no rows against a non-empty target' WHERE run_id=" +
-                      std::to_string(run_id));
+            con.Query(std::string("UPDATE _erpl_rev_run_stats SET status='ERROR', error_text=") +
+                      (staged == 0 ? "'reload staged no rows against a non-empty target'"
+                                   : "'reload staged far fewer rows than the target holds'") +
+                      " WHERE run_id=" + std::to_string(run_id));
             throw std::runtime_error(
-                "cycle: the reload of " + target + " staged no rows while the target holds " +
-                held + "; refusing to empty it. If the source really is empty, set "
-                "allow_empty_reload on this target and run it again.");
+                "cycle: full reload: " +
+                reload::Message(target, held, staged,
+                                "register the target with --allow-empty-reload and run it again."));
         }
     }
 
